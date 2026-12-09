@@ -1,29 +1,47 @@
 #!/usr/bin/env python3
 """Session handoff and error-solution memory (JSONL, COZUM_AGI_DIR aware). Standard library only."""
 import argparse
+import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
 TEMPLATE = """# HANDOFF: {project}
 updated: {now}
 source: {source}
+branch: {branch}
 
 ## Now
 -
 
+## Done (newest first, max 10)
+-
+
 ## Open tasks
-- [ ]
+- [ ] [agent|user] task: why it waits
 
 ## Decisions (do not reopen)
 -
 
 Verification: not verified
 """
+
+SECTIONS = {
+    "Now": r"(?mi)^#+\s+(now|şimdi|simdi)\b",
+    "Open tasks": r"(?mi)^#+\s+(open tasks|açık işler|acik isler)\b",
+    "Decisions": r"(?mi)^#+\s+(decisions|kararlar)\b",
+}
+MAX_LINES = 120
+DATE_FIELD = re.compile(r"(?mi)^[\s>*_-]*(?:updated|guncellendi|güncellendi|son güncelleme)[*_]*:\s*(\d{4}-\d{2}-\d{2})")
+BRANCH_FIELD = re.compile(r"(?mi)^[\s>*_-]*(?:branch|dal)[*_]*:\s*`?([^\s`·|]+)")
 
 SECRET_PATTERNS = {
     "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
@@ -36,7 +54,7 @@ SECRET_PATTERNS = {
 
 # Fields may sit behind list or bold markers, e.g. "- Dogrulama:" or "**Verification:**".
 REQUIRED = {
-    "updated:": r"(?mi)^[\s>*_-]*(updated|guncellendi|güncellendi)[*_]*:",
+    "updated:": r"(?mi)^[\s>*_-]*(updated|guncellendi|güncellendi|son güncelleme|son guncelleme)[*_]*:",
     "source:": r"(?mi)\b(source|kaynak)[*_]*:\s*\S",
     "Verification:": r"(?mi)^[\s>*_-]*(verification|doğrulama|dogrulama)[*_]*:|^#+\s+(verification|doğrulama|dogrulama)",
 }
@@ -55,8 +73,68 @@ def read_text(path):
 
 
 def append(path, text):
-    with path.open("a", encoding="utf-8") as handle:
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
+
+
+@contextlib.contextmanager
+def locked(path, timeout=15.0, stale=60.0):
+    """Cross-process lock for read-modify-write on `path` (O_EXCL lock file; a stale lock is taken over)."""
+    lock = path.with_name(f".{path.name}.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > stale:
+                    lock.unlink()
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > deadline:
+                sys.exit(f"busy: another session holds {lock.name}; retry in a moment")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            lock.unlink()
+
+
+def replace_file(tmp, target):
+    """os.replace with retries: on Windows a reader holding the file open makes it fail briefly."""
+    for attempt in range(40):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
+
+
+def atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    replace_file(tmp, path)
+
+
+def sha8(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def git_branch(repo):
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "--short", "-q", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    name = out.stdout.strip()
+    return name if out.returncode == 0 and name else None
 
 
 def reject_secrets(text):
@@ -65,53 +143,143 @@ def reject_secrets(text):
         sys.exit("refused: possible " + ", ".join(sorted({kind for _, kind in found})))
 
 
-def handoff_file(folder):
-    target = folder / "HANDOFF.md"
+def handoff_file(folder, args=None):
+    explicit = getattr(args, "file", None)
+    target = Path(explicit).expanduser() if explicit else folder / "HANDOFF.md"
     if not target.exists():
         sys.exit(f"missing: {target} (run: init)")
     return target
 
 
 def cmd_init(folder, args):
-    target = folder / "HANDOFF.md"
-    if target.exists():
+    explicit = getattr(args, "file", None)
+    target = Path(explicit).expanduser() if explicit else folder / "HANDOFF.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    branch = git_branch(target.parent) or "unknown"
+    text = TEMPLATE.format(project=target.parent.name if explicit else folder.name,
+                           now=f"{datetime.now():%Y-%m-%d %H:%M}", source=args.source, branch=branch)
+    try:
+        with target.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except FileExistsError:
         print(f"exists: {target}")
         return 0
-    folder.mkdir(parents=True, exist_ok=True)
-    now = f"{datetime.now():%Y-%m-%d %H:%M}"
-    target.write_text(TEMPLATE.format(project=folder.name, now=now, source=args.source), encoding="utf-8")
     print(f"created: {target}")
     return 0
 
 
 def cmd_read(folder, args):
-    print("\n".join(read_text(handoff_file(folder)).splitlines()[:args.lines]))
+    print("\n".join(read_text(handoff_file(folder, args)).splitlines()[:max(args.lines, 1)]))
     return 0
 
 
+def make_backup(target):
+    """Copy target to HANDOFF.prev.md; an older prev is kept under a timestamped name. Never deletes."""
+    previous = target.with_name(f"{target.stem}.prev{target.suffix}")
+    with locked(previous):
+        if previous.exists():
+            previous.rename(target.with_name(f"{target.stem}.prev.{datetime.now():%Y%m%d-%H%M%S-%f}{target.suffix}"))
+        shutil.copyfile(target, previous)
+    return previous
+
+
 def cmd_backup(folder, args):
-    target, previous = handoff_file(folder), folder / "HANDOFF.prev.md"
-    if previous.exists():
-        previous.rename(folder / f"HANDOFF.prev.{datetime.now():%Y%m%d-%H%M%S-%f}.md")
-    shutil.copyfile(target, previous)
-    print(f"backup: {previous}")
+    print(f"backup: {make_backup(handoff_file(folder, args))}")
     return 0
 
 
 def cmd_log(folder, args):
     line = " ".join(args.message.split())
     reject_secrets(line)
-    folder.mkdir(parents=True, exist_ok=True)
-    append(folder / args.history_file, f"- {datetime.now():%Y-%m-%d %H:%M} {line}\n")
+    history = folder / args.history_file
+    with locked(history):
+        append(history, f"- {datetime.now():%Y-%m-%d %H:%M} {line}\n")
     return 0
 
 
-def cmd_check(folder, args):
-    text = read_text(handoff_file(folder))
+def check_text(text, repo=None, max_age_days=14):
+    """Return (problems, warnings). Problems always fail; warnings fail only with --strict."""
     problems = [f"missing field: {name}" for name, pattern in REQUIRED.items() if not re.search(pattern, text)]
     problems += [f"line {number}: possible {kind}" for number, kind in find_secrets(text)]
-    print("\n".join(problems) or "ok")
+    warnings = [f"missing section: {name}" for name, pattern in SECTIONS.items() if not re.search(pattern, text)]
+    count = len(text.splitlines())
+    if count > MAX_LINES:
+        warnings.append(f"too long: {count} lines (max {MAX_LINES}); move detail to a history file")
+    date = DATE_FIELD.search(text)
+    if date:
+        try:
+            age = (datetime.now().date() - datetime.strptime(date.group(1), "%Y-%m-%d").date()).days
+        except ValueError:
+            age = None
+            warnings.append(f"unreadable updated date: {date.group(1)}")
+        if age is not None and age < 0:
+            warnings.append(f"updated date is in the future: {date.group(1)}")
+        elif age is not None and age > max_age_days:
+            warnings.append(f"stale: updated {age} days ago (limit {max_age_days})")
+    if repo is not None:
+        wanted, field = git_branch(repo), BRANCH_FIELD.search(text)
+        if wanted and not field:
+            warnings.append("missing field: branch (repo is on " + wanted + ")")
+        elif wanted and field and field.group(1) != wanted:
+            problems.append(f"branch mismatch: note says {field.group(1)}, repo is on {wanted}")
+    return problems, warnings
+
+
+def cmd_check(folder, args):
+    text = read_text(handoff_file(folder, args))
+    repo = Path(args.repo).expanduser() if args.repo else None
+    problems, warnings = check_text(text, repo, args.max_age_days)
+    if args.strict:
+        problems, warnings = problems + warnings, []
+    lines = problems + [f"warn: {item}" for item in warnings]
+    print("\n".join(lines) or "ok")
     return 1 if problems else 0
+
+
+def cmd_status(folder, args):
+    target = handoff_file(folder, args)
+    text = read_text(target)
+    date, branch = DATE_FIELD.search(text), BRANCH_FIELD.search(text)
+    print(f"file: {target}\nsha: {sha8(text)}\nupdated: {date.group(1) if date else '-'}\n"
+          f"branch: {branch.group(1) if branch else '-'}\nlines: {len(text.splitlines())}")
+    return 0
+
+
+def cmd_save(folder, args):
+    """Replace HANDOFF.md from a draft file: secret scan, structure check, backup, atomic swap, optional stale guard."""
+    new_text = read_text(Path(args.draft).expanduser())
+    if not new_text.strip():
+        sys.exit("refused: draft is empty")
+    reject_secrets(new_text)
+    problems, _ = check_text(new_text)
+    if problems:
+        sys.exit("refused: " + "; ".join(problems))
+    explicit = getattr(args, "file", None)
+    target = Path(explicit).expanduser() if explicit else folder / "HANDOFF.md"
+    with locked(target):
+        if target.exists():
+            current = read_text(target)
+            if args.base_sha and sha8(current) != args.base_sha:
+                sys.exit(f"refused: {target.name} changed since you read it (sha {sha8(current)}, expected "
+                         f"{args.base_sha}); read it again and merge")
+            make_backup(target)
+        atomic_write(target, new_text.replace("\r\n", "\n"))
+    print(f"saved: {target} sha={sha8(read_text(target))}")
+    return 0
+
+
+def cmd_restore(folder, args):
+    """Put HANDOFF.prev.md back. The note being replaced is kept as HANDOFF.replaced-<time>.md."""
+    target = folder / "HANDOFF.md" if not getattr(args, "file", None) else Path(args.file).expanduser()
+    previous = target.with_name(f"{target.stem}.prev{target.suffix}")
+    if not previous.exists():
+        sys.exit(f"missing: {previous} (no backup to restore)")
+    with locked(target):
+        if target.exists():
+            target.rename(target.with_name(f"{target.stem}.replaced-{datetime.now():%Y%m%d-%H%M%S-%f}{target.suffix}"))
+        shutil.copyfile(previous, target)
+    print(f"restored: {target}")
+    return 0
 
 
 # --- Error memory: JSONL, one record per line (same shape as the "cozum agi" store) ---
@@ -139,10 +307,7 @@ def load_records(path):
 
 
 def write_records(path, rows):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("".join(line + "\n" for line in rows), encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    atomic_write(path, "".join(line + "\n" for line in rows))
 
 
 def dump(record):
@@ -186,18 +351,18 @@ def legacy_file(folder, args):
 
 
 def migrate_legacy(folder, args, rows):
-    """Convert an old ERRORS.md into records, keep it as ERRORS.md.bak-<time>, return the new rows."""
+    """Convert an old ERRORS.md into records. Returns (rows, old file or None); the caller removes the old
+    file only after the new records are on disk, so a failed write never loses it."""
     old = legacy_file(folder, args)
     if not old:
-        return rows
+        return rows, None
     current = list(rows)
     for symptom, cause, fix in legacy_entries(read_text(old)):
         record = new_record(current, symptom, cause, fix, etiket="migrated")
         current.append((dump(record), record))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     shutil.copy2(old, old.with_name(f"{old.name}.bak-{stamp}"))
-    old.unlink()
-    return current
+    return current, old
 
 
 def cmd_add_error(folder, args):
@@ -210,9 +375,12 @@ def cmd_add_error(folder, args):
     imza = "|".join(parts)
     reject_secrets("\n".join((belirti, kok, cozum, imza)))
     path = errors_path(folder)
-    rows = migrate_legacy(folder, args, load_records(path))
-    record = new_record(rows, belirti, kok, cozum, imza=imza)
-    write_records(path, [line for line, _ in rows] + [dump(record)])
+    with locked(path):
+        rows, old = migrate_legacy(folder, args, load_records(path))
+        record = new_record(rows, belirti, kok, cozum, imza=imza)
+        write_records(path, [line for line, _ in rows] + [dump(record)])
+        if old:
+            old.unlink()
     print(record["id"])
     return 0
 
@@ -262,14 +430,18 @@ def render(record):
 def cmd_used_error(folder, args):
     """Mark a record as "the fix worked": isabet + 1. Only this command changes isabet."""
     path = errors_path(folder)
-    rows = load_records(path)
-    for index, (_, record) in enumerate(rows):
-        if record and record.get("id") == args.id:
-            record["isabet"] = int(record.get("isabet") or 0) + 1
-            rows[index] = (dump(record), record)
-            write_records(path, [line for line, _ in rows])
-            print(f"{args.id} isabet={record['isabet']}")
-            return 0
+    with locked(path):
+        rows = load_records(path)
+        for index, (_, record) in enumerate(rows):
+            if record and record.get("id") == args.id:
+                try:
+                    record["isabet"] = int(record.get("isabet") or 0) + 1
+                except (TypeError, ValueError):
+                    record["isabet"] = 1
+                rows[index] = (dump(record), record)
+                write_records(path, [line for line, _ in rows])
+                print(f"{args.id} isabet={record['isabet']}")
+                return 0
     print("no such id", file=sys.stderr)
     return 1
 
@@ -299,11 +471,21 @@ def main(argv=None):
     parser.add_argument("--errors-file", default=os.environ.get("AGENT_ERRORS_FILE", "ERRORS.md"),
                         help="legacy Markdown error file, read once and migrated to JSONL")
     sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--file", default=os.environ.get("AGENT_HANDOFF_FILE"),
+                        help="use this file instead of <root>/<project>/HANDOFF.md (e.g. a repo's HANDOFF.md)")
     sub.add_parser("init").add_argument("--source", default="manual")
     sub.add_parser("read").add_argument("--lines", type=int, default=60)
     sub.add_parser("backup")
     sub.add_parser("log").add_argument("message")
-    sub.add_parser("check")
+    check = sub.add_parser("check", help="required fields, secrets, sections, age, branch; --strict fails on warnings")
+    check.add_argument("--strict", action="store_true")
+    check.add_argument("--repo", default=None, help="git folder; the note's branch: must match its current branch")
+    check.add_argument("--max-age-days", type=int, default=14)
+    sub.add_parser("status", help="print path, content hash (for save --base-sha), updated, branch")
+    save = sub.add_parser("save", help="replace the note from a draft file: scan, check, backup, atomic swap")
+    save.add_argument("draft")
+    save.add_argument("--base-sha", default=None, help="hash from `status`; refuse if the note changed since")
+    sub.add_parser("restore", help="put the last backup back (the replaced note is kept)")
     error = sub.add_parser("add-error")
     for name in ("symptom", "cause", "fix"):
         error.add_argument(name)
