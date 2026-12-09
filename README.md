@@ -46,7 +46,9 @@ python $S add-error "port meşgul" "eski süreç" "PID ile durdur"
 python $S find-error "port"
 ```
 
-Kayıt yeri `~/agent-memory/<proje>/`. `AGENT_MEMORY_DIR` veya `--root` ile değişir. Dosya adları `--history-file` ve `--errors-file` ile değişir.
+Kayıt yeri `~/agent-memory/<proje>/`. `AGENT_MEMORY_DIR` veya `--root` ile değişir. Geçmiş dosyasının adı `--history-file` ile değişir.
+
+Hata hafızası: hata çıkınca önce `find-error` ile ara. `TUTMADI (tekrar deneme)` satırları daha önce işe yaramamış çözümlerdir, tekrar deneme. Yeni hatayı çözünce `add-error ... --imza "parça|parça"` ile kaydet. Kayıtlar JSONL'dir (`errors.jsonl`, proje klasöründe). `COZUM_AGI_DIR` tanımlıysa kayıtlar `kayitlar.jsonl` olarak oraya yazılır ve çözüm ağıyla paylaşılır. Eski `ERRORS.md` okunur, ilk yazımda yedeği alınıp göç ettirilir (`--errors-file` yalnız bu eski dosyanın adıdır).
 
 ## Sınırlar
 

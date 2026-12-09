@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Session handoff and error-solution memory. Standard library only."""
+"""Session handoff and error-solution memory (JSONL, COZUM_AGI_DIR aware). Standard library only."""
 import argparse
+import json
 import os
 import re
 import shutil
@@ -113,21 +114,144 @@ def cmd_check(folder, args):
     return 1 if problems else 0
 
 
+# --- Error memory: JSONL, one record per line (same shape as the "cozum agi" store) ---
+RECORD_FIELDS = ("id", "tarih", "alan", "belirti", "imza", "kok", "cozum", "dogrulama", "etiket", "basarisiz", "isabet")
+
+
+def errors_path(folder):
+    """COZUM_AGI_DIR/kayitlar.jsonl when the env var is set, else <project folder>/errors.jsonl."""
+    shared = os.environ.get("COZUM_AGI_DIR")
+    return Path(shared).expanduser() / "kayitlar.jsonl" if shared else folder / "errors.jsonl"
+
+
+def load_records(path):
+    """Return a list of (raw line, record or None); unparseable lines are kept untouched."""
+    rows = []
+    for line in read_text(path).splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        rows.append((line, record if isinstance(record, dict) else None))
+    return rows
+
+
+def write_records(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(line + "\n" for line in rows), encoding="utf-8", newline="\n")
+    os.replace(tmp, path)
+
+
+def dump(record):
+    return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+
+
+def next_id(rows):
+    numbers = [int(m.group(1)) for _, r in rows if r for m in [re.fullmatch(r"C(\d+)", str(r.get("id", "")))] if m]
+    return f"C{max(numbers, default=0) + 1:03d}"
+
+
+def new_record(rows, belirti, kok, cozum, imza="", alan="", dogrulama="", etiket=""):
+    return {"id": next_id(rows), "tarih": datetime.now().isoformat(timespec="seconds"), "alan": alan,
+            "belirti": belirti, "imza": imza, "kok": kok, "cozum": cozum, "dogrulama": dogrulama,
+            "etiket": etiket, "basarisiz": [], "isabet": 0}
+
+
+def legacy_entries(text):
+    """Old ERRORS.md: "## symptom" + "- Cause:" + "- Fix:" sections. Returns (symptom, cause, fix) tuples."""
+    head, *sections = re.split(r"(?m)^(?=## )", text)
+    entries = [(line.strip("- ").strip(), "", "") for line in head.splitlines()
+               if line.strip() and not line.startswith("#")]
+    for section in sections:
+        lines = section.strip().splitlines()
+        title = re.sub(r"^##\s*(\d+\.\s*)?", "", lines[0]).strip()
+        fields = {}
+        for line in lines[1:]:
+            match = re.match(r"\s*[-*]\s*([^:]+):\s*(.*)", line)
+            if match:
+                fields[match.group(1).strip().casefold()] = match.group(2).strip()
+        cause = fields.get("cause") or fields.get("root cause") or fields.get("kök") or ""
+        fix = fields.get("fix") or fields.get("çözüm") or ""
+        symptom = title if not fields.get("symptom") else f"{title}: {fields['symptom']}"
+        entries.append((symptom, cause, fix or " ".join(lines[1:])))
+    return entries
+
+
+def legacy_file(folder, args):
+    path = folder.parent / args.errors_file
+    return path if path.exists() else None
+
+
+def migrate_legacy(folder, args, rows):
+    """Convert an old ERRORS.md into records, keep it as ERRORS.md.bak-<time>, return the new rows."""
+    old = legacy_file(folder, args)
+    if not old:
+        return rows
+    current = list(rows)
+    for symptom, cause, fix in legacy_entries(read_text(old)):
+        record = new_record(current, symptom, cause, fix, etiket="migrated")
+        current.append((dump(record), record))
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    shutil.copy2(old, old.with_name(f"{old.name}.bak-{stamp}"))
+    old.unlink()
+    return current
+
+
 def cmd_add_error(folder, args):
-    symptom, cause, fix = (" ".join(value.split()) for value in (args.symptom, args.cause, args.fix))
-    reject_secrets("\n".join((symptom, cause, fix)))
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    append(folder.parent / args.errors_file, f"\n## {symptom}\n- Cause: {cause}\n- Fix: {fix}\n")
+    belirti, kok, cozum = (" ".join(value.split()) for value in (args.symptom, args.cause, args.fix))
+    imza = "|".join(part.strip() for part in args.imza.split("|") if part.strip())
+    reject_secrets("\n".join((belirti, kok, cozum, imza)))
+    path = errors_path(folder)
+    rows = migrate_legacy(folder, args, load_records(path))
+    record = new_record(rows, belirti, kok, cozum, imza=imza)
+    write_records(path, [line for line, _ in rows] + [dump(record)])
+    print(record["id"])
     return 0
 
 
+def matches(record, query):
+    words = query.casefold().split()
+    haystack = " ".join(str(record.get(k, "")) for k in ("belirti", "imza", "kok", "cozum", "etiket", "alan")).casefold()
+    if words and all(word in haystack for word in words):
+        return True
+    parts = [p.strip().casefold() for p in str(record.get("imza", "")).split("|") if p.strip()]
+    return any(part in query.casefold() for part in parts)
+
+
+def render(record):
+    out = [f"{record.get('id', '?')} [{record.get('alan') or '-'}] {record.get('belirti', '')}"]
+    for label, key in (("kok", "kok"), ("cozum", "cozum"), ("dogrulama", "dogrulama")):
+        if record.get(key):
+            out.append(f"  {label}: {record[key]}")
+    for item in record.get("basarisiz") or []:
+        note = item.get("not", "") if isinstance(item, dict) else str(item)
+        when = item.get("tarih", "") if isinstance(item, dict) else ""
+        out.append(f"  TUTMADI (tekrar deneme): {note} {when}".rstrip())
+    return "\n".join(out)
+
+
 def cmd_find_error(folder, args):
-    """Print whole "## " entries (or single lines before the first one) that contain every word."""
-    text = read_text(folder.parent / args.errors_file)
-    head, *sections = re.split(r"(?m)^(?=## )", text)
-    words = args.query.casefold().split()
-    hits = [entry.strip() for entry in head.splitlines() + sections
-            if entry.strip() and all(word in entry.casefold() for word in words)]
+    """Print records matching every query word, or any "|" signature part found in the query."""
+    path = errors_path(folder)
+    rows = load_records(path)
+    old = legacy_file(folder, args)
+    hits, touched = [], False
+    for index, (line, record) in enumerate(rows):
+        if record and matches(record, args.query):
+            record["isabet"] = int(record.get("isabet") or 0) + 1
+            rows[index] = (dump(record), record)
+            hits.append(render(record))
+            touched = True
+    if touched:
+        write_records(path, [line for line, _ in rows])
+    if old:
+        words = args.query.casefold().split()
+        for symptom, cause, fix in legacy_entries(read_text(old)):
+            if all(word in f"{symptom} {cause} {fix}".casefold() for word in words):
+                hits.append(render({"id": "legacy", "belirti": symptom, "kok": cause, "cozum": fix}))
     print("\n\n".join(hits) or "no match")
     return 0 if hits else 1
 
@@ -140,7 +264,8 @@ def main(argv=None):
                         help="memory root (env AGENT_MEMORY_DIR, default ~/agent-memory)")
     parser.add_argument("--project", default=Path.cwd().name, help="default: current folder name")
     parser.add_argument("--history-file", default=os.environ.get("AGENT_HISTORY_FILE", "HISTORY.md"))
-    parser.add_argument("--errors-file", default=os.environ.get("AGENT_ERRORS_FILE", "ERRORS.md"))
+    parser.add_argument("--errors-file", default=os.environ.get("AGENT_ERRORS_FILE", "ERRORS.md"),
+                        help="legacy Markdown error file, read once and migrated to JSONL")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init").add_argument("--source", default="manual")
     sub.add_parser("read").add_argument("--lines", type=int, default=60)
@@ -150,6 +275,7 @@ def main(argv=None):
     error = sub.add_parser("add-error")
     for name in ("symptom", "cause", "fix"):
         error.add_argument(name)
+    error.add_argument("--imza", default="", help='distinctive error fragments separated by "|"')
     sub.add_parser("find-error").add_argument("query")
     args = parser.parse_args(argv)
     if args.project in ("", ".", "..") or Path(args.project).name != args.project:

@@ -1,3 +1,5 @@
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,9 +15,11 @@ class HandoffTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.folder = Path(self.tmp.name) / "demo"
 
-    def run_cli(self, *args, project="demo"):
+    def run_cli(self, *args, project="demo", env=None):
+        full = {k: v for k, v in os.environ.items() if k != "COZUM_AGI_DIR"}
+        full.update(env or {})
         return subprocess.run([sys.executable, str(SCRIPT), "--root", self.tmp.name, "--project", project, *args],
-                              capture_output=True, text=True, encoding="utf-8")
+                              capture_output=True, text=True, encoding="utf-8", env=full)
 
     def test_init_check_and_no_overwrite(self):
         self.assertEqual(self.run_cli("init").returncode, 0)
@@ -50,6 +54,69 @@ class HandoffTest(unittest.TestCase):
         self.assertIn("stop by PID", self.run_cli("find-error", "PORT busy").stdout)
         self.assertEqual(self.run_cli("find-error", "nothing").returncode, 1)
 
+    def records(self, path):
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_new_format_fields_and_ids(self):
+        self.assertEqual(self.run_cli("add-error", "port busy", "old process", "stop by PID",
+                                      "--imza", "EADDRINUSE|port 8080").stdout.strip(), "C001")
+        self.assertEqual(self.run_cli("add-error", "second", "c", "f").stdout.strip(), "C002")
+        first, second = self.records(self.folder / "errors.jsonl")
+        self.assertEqual(sorted(first), sorted(["id", "tarih", "alan", "belirti", "imza", "kok", "cozum",
+                                                "dogrulama", "etiket", "basarisiz", "isabet"]))
+        self.assertEqual((first["imza"], first["basarisiz"], first["isabet"]), ("EADDRINUSE|port 8080", [], 0))
+        self.assertEqual(second["id"], "C002")
+
+    def test_find_by_signature_and_hit_count(self):
+        self.run_cli("add-error", "server will not start", "old process", "stop by PID", "--imza", "EADDRINUSE")
+        found = self.run_cli("find-error", "Error: listen EADDRINUSE :::8080")
+        self.assertEqual(found.returncode, 0)
+        self.assertIn("stop by PID", found.stdout)
+        self.assertEqual(self.records(self.folder / "errors.jsonl")[0]["isabet"], 1)
+
+    def test_failed_attempts_are_shown_as_tutmadi(self):
+        path = self.folder / "errors.jsonl"
+        self.folder.mkdir()
+        record = {"id": "C007", "tarih": "2026-12-09T10:00:00", "alan": "web", "belirti": "build fails",
+                  "imza": "ELIFECYCLE", "kok": "cache", "cozum": "clear cache", "dogrulama": "", "etiket": "build",
+                  "basarisiz": [{"tarih": "2026-12-09", "not": "reinstall did nothing"}], "isabet": 2}
+        path.write_text(json.dumps(record) + "\nnot json\n", encoding="utf-8")
+        out = self.run_cli("find-error", "build fails").stdout
+        self.assertIn("TUTMADI (tekrar deneme): reinstall did nothing", out)
+        self.assertIn("clear cache", out)
+        self.assertIn("not json", path.read_text(encoding="utf-8"))
+        self.run_cli("add-error", "next", "c", "f")
+        self.assertEqual(self.records_ids(path), ["C007", "C008"])
+
+    def records_ids(self, path):
+        return [json.loads(line)["id"] for line in path.read_text(encoding="utf-8").splitlines()
+                if line.startswith("{")]
+
+    def test_env_dir_is_used(self):
+        shared = Path(self.tmp.name) / "ag"
+        env = {"COZUM_AGI_DIR": str(shared)}
+        self.run_cli("add-error", "disk full", "logs", "rotate", env=env)
+        self.assertEqual(self.records(shared / "kayitlar.jsonl")[0]["belirti"], "disk full")
+        self.assertFalse((self.folder / "errors.jsonl").exists())
+        self.assertIn("rotate", self.run_cli("find-error", "disk", env=env).stdout)
+
+    def test_legacy_markdown_is_read_then_migrated_with_backup(self):
+        legacy = Path(self.tmp.name) / "ERRORS.md"
+        legacy.write_text("\n## port busy\n- Cause: old process\n- Fix: stop by PID\n", encoding="utf-8")
+        self.assertIn("stop by PID", self.run_cli("find-error", "port").stdout)
+        self.assertTrue(legacy.exists())
+        self.run_cli("add-error", "new one", "c", "f")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(len(list(Path(self.tmp.name).glob("ERRORS.md.bak-*"))), 1)
+        old, new = self.records(self.folder / "errors.jsonl")
+        self.assertEqual((old["belirti"], old["cozum"], new["id"]), ("port busy", "stop by PID", "C002"))
+        self.assertIn("stop by PID", self.run_cli("find-error", "port").stdout)
+
+    def test_error_secrets_are_refused(self):
+        value = "gh" + "p_" + "a" * 36
+        self.assertNotEqual(self.run_cli("add-error", "x", value, "y").returncode, 0)
+        self.assertFalse((self.folder / "errors.jsonl").exists())
+
     def test_check_accepts_marked_up_fields_and_placeholders(self):
         self.folder.mkdir()
         note = ("**guncellendi:** 2026-01-01 · kaynak: x\n- Dogrulama: testler gecti\n"
@@ -63,9 +130,10 @@ class HandoffTest(unittest.TestCase):
         errors.write_text("# Notes\n\n## 1. Tile shift\n- Symptom: blocks\n- Fix: use tile 0\n", encoding="utf-8")
         base = [sys.executable, str(SCRIPT), "--root", self.tmp.name, "--project", "demo",
                 "--errors-file", "HATALAR.md", "--history-file", "GECMIS.md"]
+        clean = {k: v for k, v in os.environ.items() if k != "COZUM_AGI_DIR"}
 
         def run(*args):
-            return subprocess.run([*base, *args], capture_output=True, text=True, encoding="utf-8")
+            return subprocess.run([*base, *args], capture_output=True, text=True, encoding="utf-8", env=clean)
 
         self.assertIn("use tile 0", run("find-error", "tile blocks").stdout)
         run("add-error", "port busy", "old process", "stop by PID")

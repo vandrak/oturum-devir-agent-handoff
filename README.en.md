@@ -6,7 +6,7 @@
 
 [Türkçe](README.md)
 
-Claude Code, Codex or any other tool reads and updates the same `HANDOFF.md`. The script backs it up, appends a history line, checks required fields and common secret patterns, and stores solved errors.
+Claude Code, Codex or any other tool reads and updates the same `HANDOFF.md`. The script backs it up, appends a history line, checks required fields and common secret patterns, and keeps an error memory (JSONL).
 
 ![Session A → HANDOFF.md → Session B](docs/img/overview.en.svg)
 
@@ -46,7 +46,9 @@ python $S add-error "port busy" "old process" "stop it by PID"
 python $S find-error "port"
 ```
 
-Data lives in `~/agent-memory/<project>/`. Change it with `AGENT_MEMORY_DIR` or `--root`. Rename files with `--history-file` and `--errors-file`.
+Data lives in `~/agent-memory/<project>/`. Change it with `AGENT_MEMORY_DIR` or `--root`. Rename the history file with `--history-file`.
+
+Error memory: when an error appears, run `find-error` first. Lines marked `TUTMADI (tekrar deneme)` are fixes that already failed, so do not retry them. After solving a new error, record it with `add-error ... --imza "fragment|fragment"`. Records are JSONL (`errors.jsonl` in the project folder). If `COZUM_AGI_DIR` is set, they go to `kayitlar.jsonl` there and are shared with the cozum agi. An old `ERRORS.md` is still read and, on the first write, backed up and migrated (`--errors-file` only names that legacy file).
 
 ## Limits
 

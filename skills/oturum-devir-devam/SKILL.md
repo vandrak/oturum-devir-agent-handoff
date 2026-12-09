@@ -27,8 +27,10 @@ Memory root: `$AGENT_MEMORY_DIR`, else `~/agent-memory`. One folder per project 
 
 ## Error memory
 
-- Before debugging by trial and error: `python SCRIPT find-error "words from the symptom"`.
-- After solving a new error: `python SCRIPT add-error "symptom" "root cause" "fix"`.
+- When an error appears, search first: `python SCRIPT find-error "words or a line of the error"`.
+- Lines marked `TUTMADI (tekrar deneme)` are fixes that already failed. Do not retry them.
+- After solving a new error: `python SCRIPT add-error "symptom" "root cause" "fix" --imza "fragment|fragment"`. The `--imza` fragments are distinctive parts of the error text, separated by `|`.
+- Records are JSONL. If `COZUM_AGI_DIR` is set, they go to `$COZUM_AGI_DIR/kayitlar.jsonl` and are shared with the cozum agi (same record format). Otherwise they go to `errors.jsonl` in the project folder. An old `ERRORS.md` is still read, and migrated (with a `.bak` copy) on the next `add-error`.
 
 ## Rules
 
