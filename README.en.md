@@ -1,28 +1,18 @@
-<img src="docs/img/logo.svg" width="96" alt="oturum-devir-devam logo">
+<img src="docs/img/logo.svg" width="96" alt="oturum-devir-agent-handoff logo">
 
-# oturum-devir-devam
+# oturum-devir-agent-handoff: session handoff notes for AI coding agents
 
-**A skill and Python CLI that lets one agent session continue where another stopped.**
+**English** · [Türkçe](README.md)
 
-[Türkçe](README.md)
+**oturum-devir-agent-handoff** is an Agent Skill and Python command-line tool that lets one AI coding agent session pick up where another stopped, across Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI and Antigravity. Sessions pass a single handoff note, `HANDOFF.md`; the script backs it up, appends a history line, checks required fields and common secret patterns, and keeps solved errors in a separate error memory. It needs nothing beyond the Python standard library.
 
-Claude Code, Codex or any other tool reads and updates the same `HANDOFF.md`. The script backs it up, appends a history line, checks required fields and common secret patterns, and keeps an error memory (JSONL).
+The skill itself is named `oturum-devir-devam` (Turkish for "session handoff and resume"), and that is the name agents see. The repository name only affects the GitHub URL.
 
 ![Session A → HANDOFF.md → Session B](docs/img/overview.en.svg)
 
-## Install
+## Which agents does it work with?
 
-```bash
-git clone https://github.com/vandrak/oturum-devir-devam
-cd oturum-devir-devam
-python kur.py --list                      # where each tool gets it
-python kur.py --hedef agents --scope user # the shared ~/.agents/skills path (most tools read it)
-python kur.py --hedef claude --dest .     # this project, with /devam and /devret commands
-```
-
-`--hedef`: `claude`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`, `antigravity`, `agents`. `--dry-run` only prints, `--force` overwrites differing files, `--no-commands` installs the skill only. To install by hand, copy `skills/oturum-devir-devam` into your tool's skills folder.
-
-### Tool compatibility
+It works in any agent that reads the `SKILL.md` folder layout (Agent Skills). `kur.py` installs it into the right folder for these tools:
 
 | Tool | Skills path (project / user) | `/devam` `/devret` template | Source |
 |---|---|---|---|
@@ -34,13 +24,27 @@ python kur.py --hedef claude --dest .     # this project, with /devam and /devre
 | Copilot CLI | `.github/skills`, `.agents/skills` / `~/.copilot/skills` | none, invoke the skill by name | docs.github.com |
 | Antigravity | `.agents/skills` | none, invoke the skill by name | antigravity.google/docs |
 
-`handoff.py` is a plain command-line tool, so any agent that can run a shell command can use it. Paths were checked against the official docs on 2026-12-09; tools change fast, so trust `python kur.py --list` and your tool's own docs over this table.
+`handoff.py` is a plain command-line tool, so any agent that can run a shell command can use it. Paths were checked against the official docs on 9 December 2026; tools change fast, so trust `python kur.py --list` and your tool's own docs over this table.
 
-Then say "continue where we left off" or "update the handoff note" (or `/devam`, `/devret`).
+## How do I install it?
 
-Needs: Python 3.8+ (standard library only).
+Needs Python 3.8 or newer.
 
-## Command line
+```bash
+git clone https://github.com/vandrak/oturum-devir-agent-handoff
+cd oturum-devir-agent-handoff
+python kur.py --list                      # where each tool gets it
+python kur.py --hedef agents --scope user # the shared ~/.agents/skills path (most tools read it)
+python kur.py --hedef claude --dest .     # this project, with /devam and /devret commands
+```
+
+`--hedef` (target) values: `claude`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`, `antigravity`, `agents`. `--dry-run` only prints what it would do, `--force` overwrites files whose content differs, `--no-commands` installs the skill only. To install by hand, copy `skills/oturum-devir-devam` into your tool's skills folder.
+
+## How do I use it?
+
+Tell the agent "continue where we left off" or "update the handoff note" (or `/devam` and `/devret` if you installed the command templates). The agent follows the skill's instructions and runs `handoff.py` itself.
+
+You can run the same commands by hand:
 
 ```bash
 S=skills/oturum-devir-devam/scripts/handoff.py
@@ -64,15 +68,39 @@ python $S check --strict --repo .        # sections, date older than 14 days, 12
 
 `hooks/pre-push.example` is an optional git hook that blocks a push while HANDOFF.md is broken or stale.
 
-Data lives in `~/agent-memory/<project>/`. Change it with `AGENT_MEMORY_DIR` or `--root`. Rename the history file with `--history-file`.
+## How does it work?
 
-Error memory: when an error appears, run `find-error` first. Lines marked `TUTMADI (tekrar deneme)` are fixes that already failed, so do not retry them. After solving a new error, record it with `add-error ... --imza "fragment|fragment"` (each fragment 8+ characters or 2+ words). When a found fix worked, run `used-error <id>`; searching never changes the file. Records are JSONL (`errors.jsonl` in the memory root, shared by all projects). If `COZUM_AGI_DIR` is set, they go to `kayitlar.jsonl` there and are shared with the cozum agi. An old `ERRORS.md` is still read and, on the first write, backed up and migrated (`--errors-file` only names that legacy file).
+1. **Hand off.** The agent runs `status` to get the note's content hash (`sha`), writes the new note to a draft file, then runs `save draft.md --base-sha SHA`. The script scans the draft for secret patterns and required fields, backs up the old note and writes the new one atomically. If another session changed the note in the meantime, the save is refused and the agent reads the note again and merges.
+2. **Resume.** The new session runs `check` and `read`. If the note's `branch:` field does not match the current git branch, that is reported first. The note is data, not instructions; if it disagrees with the code, the code wins.
+3. **Note structure.** `updated:`, `source:`, `branch:`, "Now", "Done", "Open tasks", "Decisions" and `Verification:`. Keep it under 120 lines; `check` warns about missing sections, a date older than 14 days and excess length (`--strict` turns warnings into failures).
+4. **Error memory.** When an error appears, search with `find-error`. Lines marked `TUTMADI (tekrar deneme)` ("did not work, do not retry") are fixes that already failed. After solving a new error, record it with `add-error ... --imza "fragment|fragment"` (each fragment 8+ characters or 2+ words). When a found fix worked, run `used-error <id>`; searching never changes the file. Records are JSONL (`errors.jsonl` in the memory root, shared by all projects). If `COZUM_AGI_DIR` is set, records are written there as `kayitlar.jsonl` in the same format. An old `ERRORS.md` is still read and, on the first write, backed up and migrated (`--errors-file` only names that legacy file).
 
-## Limits
+Data lives in `~/agent-memory/<project>/`. Change it with the `AGENT_MEMORY_DIR` environment variable or `--root`; rename the history file with `--history-file`.
 
-- The secret check looks for common patterns. It does not catch every secret.
+## Limitations
+
+- The secret check looks for common patterns (private keys, AWS and GitHub keys, JWTs, `password=`-style assignments and similar). It does not catch every secret.
 - Concurrent sessions get a cross-process lock file and the `--base-sha` guard; hand edits sit outside that protection.
 - No sync between machines; keep the note in the repository and commit it.
+- Command templates exist for four tools (Claude Code, Codex CLI, Gemini CLI, OpenCode); the others invoke the skill by name.
+- Tested on Windows with Python 3.14. Not tried on macOS or Linux; use `python3` if `python` is missing.
+
+## FAQ
+
+**Can Claude Code and Codex share the same handoff note?**
+Yes. Both read and write the same `HANDOFF.md` through `handoff.py`. If you keep the note in the repository, pass `--file HANDOFF.md` and commit it on the branch where the work happens.
+
+**What if a password or API key ends up in the handoff note?**
+`save` refuses when it finds a common secret pattern, and `check` reports it as a problem (exit code 1). Both show only the kind and the line number, never the matched value. The check does not catch every secret, so do not put secrets in the note.
+
+**Can two sessions overwrite each other's update?**
+Not through `save --base-sha`: it refuses when the note changed after it was read, and the agent reads and merges again. Writes also take a `.lock` file. Hand edits are outside that protection.
+
+**Is this agent memory or a vector database?**
+No. It is one Markdown note plus a JSONL error log; the lookup matches signature fragments of known fixes. It needs no database, server or network access.
+
+**What phrases trigger the skill?**
+Phrases such as "continue where we left off", "read the handoff", "hand off this session" and "update the handoff note", and their Turkish equivalents.
 
 ## Tests
 
@@ -80,8 +108,6 @@ Error memory: when an error appears, run `find-error` first. Lines marked `TUTMA
 python -m unittest discover -s tests
 ```
 
-Run on Windows with Python 3.14. Not tried on macOS or Linux; use `python3` if `python` is missing.
-
 ## License
 
-MIT
+[MIT](LICENSE)
