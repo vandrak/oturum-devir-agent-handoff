@@ -119,9 +119,9 @@ RECORD_FIELDS = ("id", "tarih", "alan", "belirti", "imza", "kok", "cozum", "dogr
 
 
 def errors_path(folder):
-    """COZUM_AGI_DIR/kayitlar.jsonl when the env var is set, else <project folder>/errors.jsonl."""
+    """COZUM_AGI_DIR/kayitlar.jsonl when the env var is set, else <root>/errors.jsonl (shared by all projects)."""
     shared = os.environ.get("COZUM_AGI_DIR")
-    return Path(shared).expanduser() / "kayitlar.jsonl" if shared else folder / "errors.jsonl"
+    return Path(shared).expanduser() / "kayitlar.jsonl" if shared else folder.parent / "errors.jsonl"
 
 
 def load_records(path):

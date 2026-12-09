@@ -61,7 +61,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(self.run_cli("add-error", "port busy", "old process", "stop by PID",
                                       "--imza", "EADDRINUSE|port 8080").stdout.strip(), "C001")
         self.assertEqual(self.run_cli("add-error", "second", "c", "f").stdout.strip(), "C002")
-        first, second = self.records(self.folder / "errors.jsonl")
+        first, second = self.records(Path(self.tmp.name) / "errors.jsonl")
         self.assertEqual(sorted(first), sorted(["id", "tarih", "alan", "belirti", "imza", "kok", "cozum",
                                                 "dogrulama", "etiket", "basarisiz", "isabet"]))
         self.assertEqual((first["imza"], first["basarisiz"], first["isabet"]), ("EADDRINUSE|port 8080", [], 0))
@@ -72,11 +72,10 @@ class HandoffTest(unittest.TestCase):
         found = self.run_cli("find-error", "Error: listen EADDRINUSE :::8080")
         self.assertEqual(found.returncode, 0)
         self.assertIn("stop by PID", found.stdout)
-        self.assertEqual(self.records(self.folder / "errors.jsonl")[0]["isabet"], 1)
+        self.assertEqual(self.records(Path(self.tmp.name) / "errors.jsonl")[0]["isabet"], 1)
 
     def test_failed_attempts_are_shown_as_tutmadi(self):
-        path = self.folder / "errors.jsonl"
-        self.folder.mkdir()
+        path = Path(self.tmp.name) / "errors.jsonl"
         record = {"id": "C007", "tarih": "2026-12-09T10:00:00", "alan": "web", "belirti": "build fails",
                   "imza": "ELIFECYCLE", "kok": "cache", "cozum": "clear cache", "dogrulama": "", "etiket": "build",
                   "basarisiz": [{"tarih": "2026-12-09", "not": "reinstall did nothing"}], "isabet": 2}
@@ -97,7 +96,7 @@ class HandoffTest(unittest.TestCase):
         env = {"COZUM_AGI_DIR": str(shared)}
         self.run_cli("add-error", "disk full", "logs", "rotate", env=env)
         self.assertEqual(self.records(shared / "kayitlar.jsonl")[0]["belirti"], "disk full")
-        self.assertFalse((self.folder / "errors.jsonl").exists())
+        self.assertFalse((Path(self.tmp.name) / "errors.jsonl").exists())
         self.assertIn("rotate", self.run_cli("find-error", "disk", env=env).stdout)
 
     def test_legacy_markdown_is_read_then_migrated_with_backup(self):
@@ -108,14 +107,14 @@ class HandoffTest(unittest.TestCase):
         self.run_cli("add-error", "new one", "c", "f")
         self.assertFalse(legacy.exists())
         self.assertEqual(len(list(Path(self.tmp.name).glob("ERRORS.md.bak-*"))), 1)
-        old, new = self.records(self.folder / "errors.jsonl")
+        old, new = self.records(Path(self.tmp.name) / "errors.jsonl")
         self.assertEqual((old["belirti"], old["cozum"], new["id"]), ("port busy", "stop by PID", "C002"))
         self.assertIn("stop by PID", self.run_cli("find-error", "port").stdout)
 
     def test_error_secrets_are_refused(self):
         value = "gh" + "p_" + "a" * 36
         self.assertNotEqual(self.run_cli("add-error", "x", value, "y").returncode, 0)
-        self.assertFalse((self.folder / "errors.jsonl").exists())
+        self.assertFalse((Path(self.tmp.name) / "errors.jsonl").exists())
 
     def test_check_accepts_marked_up_fields_and_placeholders(self):
         self.folder.mkdir()
