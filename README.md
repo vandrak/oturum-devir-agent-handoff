@@ -12,24 +12,31 @@ Claude Code, Codex veya başka bir araç aynı `HANDOFF.md` dosyasını okur ve 
 
 ## Kurulum
 
-`skills/oturum-devir-devam` klasörünü aracınızın skill klasörüne kopyalayın:
-
 ```bash
 git clone https://github.com/vandrak/oturum-devir-devam
-mkdir -p ~/.claude/skills ~/.agents/skills
-cp -r oturum-devir-devam/skills/oturum-devir-devam ~/.claude/skills/    # Claude Code
-cp -r oturum-devir-devam/skills/oturum-devir-devam ~/.agents/skills/    # ~/.agents/skills okuyan araçlar (ör. Codex)
+cd oturum-devir-devam
+python kur.py --list                      # hangi araç için nereye kurulur
+python kur.py --hedef agents --scope user # ortak ~/.agents/skills yolu (çoğu araç okur)
+python kur.py --hedef claude --dest .     # bu projeye, /devam ve /devret komutlarıyla
 ```
 
-Windows PowerShell:
+`--hedef`: `claude`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`, `antigravity`, `agents`. `--dry-run` yalnız gösterir, `--force` farklı dosyanın üstüne yazar, `--no-commands` yalnız skill kurar. Elle kurmak isterseniz `skills/oturum-devir-devam` klasörünü aracın skill klasörüne kopyalayın.
 
-```powershell
-git clone https://github.com/vandrak/oturum-devir-devam
-New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
-Copy-Item -Recurse oturum-devir-devam\skills\oturum-devir-devam "$HOME\.claude\skills\"
-```
+### Araç uyumu
 
-Sonra "kaldığımız yerden devam et" veya "devir notunu güncelle" deyin.
+| Araç | Skill yolu (proje / kullanıcı) | `/devam` `/devret` şablonu | Kaynak |
+|---|---|---|---|
+| Claude Code | `.claude/skills` / `~/.claude/skills` | `.claude/commands/*.md` | code.claude.com/docs |
+| Codex CLI | `.agents/skills` / `~/.agents/skills` | `~/.codex/prompts/*.md` (upstream kullanımdan kaldırıldı; skill'i `$oturum-devir-devam` ile çağırın) | developers.openai.com/codex |
+| Gemini CLI | `.gemini/skills` (`.agents/skills` takma adı) | `.gemini/commands/*.toml` | gemini-cli docs |
+| OpenCode | `.opencode/skills` / `~/.config/opencode/skills` (`.agents/skills`, `.claude/skills` da okunur) | `.opencode/commands/*.md` | opencode.ai/docs |
+| Cursor | `.cursor/skills`, `.agents/skills` | yok, skill adıyla çağrılır | cursor.com/docs |
+| Copilot CLI | `.github/skills`, `.agents/skills` / `~/.copilot/skills` | yok, skill adıyla çağrılır | docs.github.com |
+| Antigravity | `.agents/skills` | yok, skill adıyla çağrılır | antigravity.google/docs |
+
+`handoff.py` araçtan bağımsız bir komut satırı aracıdır; shell komutu çalıştırabilen her ajan kullanır. Yolları 09.12.2026'da resmî belgelerden doğruladım; araçlar hızlı değiştiği için `python kur.py --list` ve kendi aracınızın belgesi esastır.
+
+Sonra "kaldığımız yerden devam et" veya "devir notunu güncelle" deyin (ya da `/devam`, `/devret`).
 
 Gereken: Python 3.8+ (yalnız standart kütüphane).
 
@@ -46,6 +53,17 @@ python $S add-error "port meşgul" "eski süreç" "PID ile durdur"
 python $S find-error "port"
 ```
 
+Devir akışı komutları (`--file HANDOFF.md` ile repodaki notu kullanabilirsiniz):
+
+```bash
+python $S status                         # yol, içerik özeti (sha), updated, branch
+python $S save taslak.md --base-sha SHA  # sır + yapı denetimi, yedek, atomik yazım; arada değiştiyse reddeder
+python $S restore                        # son yedeği geri koyar, ezilen not saklanır
+python $S check --strict --repo .        # bölümler, 14 günden eski tarih, 120 satır sınırı, dal uyumu
+```
+
+`hooks/pre-push.example` bozuk ya da eski bir HANDOFF.md ile push'u engelleyen isteğe bağlı git kancasıdır.
+
 Kayıt yeri `~/agent-memory/<proje>/`. `AGENT_MEMORY_DIR` veya `--root` ile değişir. Geçmiş dosyasının adı `--history-file` ile değişir.
 
 Hata hafızası: hata çıkınca önce `find-error` ile ara. `TUTMADI (tekrar deneme)` satırları daha önce işe yaramamış çözümlerdir, tekrar deneme. Yeni hatayı çözünce `add-error ... --imza "parça|parça"` ile kaydet (her parça en az 8 karakter ya da 2 sözcük). Bulunan çözüm işe yaradıysa `used-error <id>` çalıştır; arama dosyayı değiştirmez. Kayıtlar JSONL'dir (`errors.jsonl`, bellek kökünde, projeler arası ortak). `COZUM_AGI_DIR` tanımlıysa kayıtlar `kayitlar.jsonl` olarak oraya yazılır ve çözüm ağıyla paylaşılır. Eski `ERRORS.md` okunur, ilk yazımda yedeği alınıp göç ettirilir (`--errors-file` yalnız bu eski dosyanın adıdır).
@@ -53,8 +71,8 @@ Hata hafızası: hata çıkınca önce `find-error` ile ara. `TUTMADI (tekrar de
 ## Sınırlar
 
 - Sır denetimi yaygın kalıpları arar. Her sırrı yakalamaz.
-- Eşzamanlı iki yazan için kilit yoktur.
-- Makineler arası eşitleme yapmaz.
+- Aynı dosyaya yazan oturumlar için yalnız süreçler arası kilit (`.lock` dosyası) ve `--base-sha` koruması vardır; elle düzenleme bu korumanın dışındadır.
+- Makineler arası eşitleme yapmaz; notu repoda tutup commit edin.
 
 ## Test
 
