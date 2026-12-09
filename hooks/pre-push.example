@@ -1,0 +1,11 @@
+#!/bin/sh
+# Optional git hook: refuse a push while the repo's HANDOFF.md is broken, stale or on the wrong branch.
+# Install: cp hooks/pre-push.example .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+# Set HANDOFF_PY to the installed script, e.g. .agents/skills/oturum-devir-devam/scripts/handoff.py
+HANDOFF_PY="${HANDOFF_PY:-.agents/skills/oturum-devir-devam/scripts/handoff.py}"
+PY="$(command -v python3 || command -v python)"
+[ -f HANDOFF.md ] || exit 0
+"$PY" "$HANDOFF_PY" --file HANDOFF.md check --repo . --strict || {
+  echo "pre-push: fix HANDOFF.md first (see messages above)" >&2
+  exit 1
+}

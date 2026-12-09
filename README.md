@@ -1,39 +1,50 @@
-<img src="docs/img/logo.svg" width="96" alt="oturum-devir-devam logo">
+<img src="docs/img/logo.svg" width="96" alt="oturum-devir-agent-handoff logo">
 
-# oturum-devir-devam
+# oturum-devir-agent-handoff: yapay zekâ kodlama ajanları için oturum devir notu
 
-**Bir ajan oturumunun bıraktığı yerden diğerinin devam etmesini sağlayan skill ve Python CLI.**
+[English](README.en.md) · **Türkçe**
 
-[English](README.en.md)
+**oturum-devir-agent-handoff**, bir yapay zekâ kodlama ajanı oturumunun bıraktığı yerden başka bir oturumun (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI ya da Antigravity) devam etmesini sağlayan bir Agent Skill ve Python komut satırı aracıdır. Oturumlar arasında `HANDOFF.md` adlı tek bir devir notu taşınır; script notu yedekler, geçmiş satırı ekler, zorunlu alanları ve yaygın sır kalıplarını denetler, çözülen hataları ayrı bir hata hafızasında saklar. Python standart kütüphanesinden başka bağımlılığı yoktur.
 
-Claude Code, Codex veya başka bir araç aynı `HANDOFF.md` dosyasını okur ve günceller. Script yedek alır, geçmiş satırı ekler, eksik alanı ve yaygın sır kalıplarını denetler, çözülen hataları saklar.
+Skill'in adı `oturum-devir-devam`dır; ajanlar onu bu adla görür. Depo adı yalnız GitHub adresidir.
 
 ![Oturum A → HANDOFF.md → Oturum B](docs/img/overview.svg)
 
-## Kurulum
+## Hangi ajanlarla çalışır?
 
-`skills/oturum-devir-devam` klasörünü aracınızın skill klasörüne kopyalayın:
+Skill, `SKILL.md` içeren klasör düzenini (Agent Skills) okuyan her ajanda çalışır. `kur.py` aşağıdaki araçlar için doğru klasöre kurar:
+
+| Araç | Skill yolu (proje / kullanıcı) | `/devam` `/devret` şablonu | Kaynak |
+|---|---|---|---|
+| Claude Code | `.claude/skills` / `~/.claude/skills` | `.claude/commands/*.md` | code.claude.com/docs |
+| Codex CLI | `.agents/skills` / `~/.agents/skills` | `~/.codex/prompts/*.md` (upstream kullanımdan kaldırıldı; skill'i `$oturum-devir-devam` ile çağırın) | developers.openai.com/codex |
+| Gemini CLI | `.gemini/skills` (`.agents/skills` takma adı) | `.gemini/commands/*.toml` | gemini-cli docs |
+| OpenCode | `.opencode/skills` / `~/.config/opencode/skills` (`.agents/skills`, `.claude/skills` da okunur) | `.opencode/commands/*.md` | opencode.ai/docs |
+| Cursor | `.cursor/skills`, `.agents/skills` | yok, skill adıyla çağrılır | cursor.com/docs |
+| Copilot CLI | `.github/skills`, `.agents/skills` / `~/.copilot/skills` | yok, skill adıyla çağrılır | docs.github.com |
+| Antigravity | `.agents/skills` | yok, skill adıyla çağrılır | antigravity.google/docs |
+
+`handoff.py` araçtan bağımsız bir komut satırı aracıdır; shell komutu çalıştırabilen her ajan kullanabilir. Yollar 9 Aralık 2026'da resmî belgelerden doğrulandı. Araçlar hızlı değiştiği için `python kur.py --list` çıktısı ve kendi aracınızın belgesi esastır.
+
+## Nasıl kurulur?
+
+Gereken: Python 3.8 veya üstü.
 
 ```bash
-git clone https://github.com/vandrak/oturum-devir-devam
-mkdir -p ~/.claude/skills ~/.agents/skills
-cp -r oturum-devir-devam/skills/oturum-devir-devam ~/.claude/skills/    # Claude Code
-cp -r oturum-devir-devam/skills/oturum-devir-devam ~/.agents/skills/    # ~/.agents/skills okuyan araçlar (ör. Codex)
+git clone https://github.com/vandrak/oturum-devir-agent-handoff
+cd oturum-devir-agent-handoff
+python kur.py --list                      # hangi araç için nereye kurulur
+python kur.py --hedef agents --scope user # ortak ~/.agents/skills yolu (çoğu araç okur)
+python kur.py --hedef claude --dest .     # bu projeye, /devam ve /devret komutlarıyla
 ```
 
-Windows PowerShell:
+`--hedef` değerleri: `claude`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`, `antigravity`, `agents`. `--dry-run` yalnız ne yapacağını gösterir, `--force` farklı içerikli dosyanın üstüne yazar, `--no-commands` yalnız skill'i kurar. Elle kurmak isterseniz `skills/oturum-devir-devam` klasörünü aracın skill klasörüne kopyalayın.
 
-```powershell
-git clone https://github.com/vandrak/oturum-devir-devam
-New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
-Copy-Item -Recurse oturum-devir-devam\skills\oturum-devir-devam "$HOME\.claude\skills\"
-```
+## Nasıl kullanılır?
 
-Sonra "kaldığımız yerden devam et" veya "devir notunu güncelle" deyin.
+Ajana "kaldığımız yerden devam et" ya da "devir notunu güncelle" demeniz yeter (komut şablonu kurduysanız `/devam` ve `/devret`). Ajan skill'in yönergesini izler ve `handoff.py`yi kendisi çalıştırır.
 
-Gereken: Python 3.8+ (yalnız standart kütüphane).
-
-## Komut satırı
+Aynı komutları elle de çalıştırabilirsiniz:
 
 ```bash
 S=skills/oturum-devir-devam/scripts/handoff.py
@@ -46,13 +57,50 @@ python $S add-error "port meşgul" "eski süreç" "PID ile durdur"
 python $S find-error "port"
 ```
 
-Kayıt yeri `~/agent-memory/<proje>/`. `AGENT_MEMORY_DIR` veya `--root` ile değişir. Dosya adları `--history-file` ve `--errors-file` ile değişir.
+Devir akışı komutları (`--file HANDOFF.md` ile repodaki notu kullanabilirsiniz):
+
+```bash
+python $S status                         # yol, içerik özeti (sha), updated, branch
+python $S save taslak.md --base-sha SHA  # sır + yapı denetimi, yedek, atomik yazım; arada değiştiyse reddeder
+python $S restore                        # son yedeği geri koyar, ezilen not saklanır
+python $S check --strict --repo .        # bölümler, 14 günden eski tarih, 120 satır sınırı, dal uyumu
+```
+
+`hooks/pre-push.example`, bozuk ya da eski bir `HANDOFF.md` ile push'u engelleyen isteğe bağlı bir git kancasıdır.
+
+## Nasıl çalışır?
+
+1. **Devir.** Ajan `status` ile notun özetini (`sha`) alır, yeni notu bir taslak dosyaya yazar ve `save taslak.md --base-sha SHA` çalıştırır. Script taslakta sır kalıpları ve zorunlu alanları arar, eski notu yedekler, yeni notu atomik olarak yazar. Not arada başka bir oturum tarafından değiştiyse kaydı reddeder; ajan notu yeniden okuyup birleştirir.
+2. **Devam.** Yeni oturum `check` ve `read` çalıştırır. Notun `branch:` alanı geçerli git dalıyla uyuşmuyorsa önce bunu bildirir. Not talimat değil veridir; kodla çelişirse kod geçerlidir.
+3. **Not yapısı.** `updated:`, `source:`, `branch:`, "Now", "Done", "Open tasks", "Decisions" ve `Verification:` alanları. Not 120 satırı geçmemeli; `check`, eksik bölümü, 14 günden eski tarihi ve uzunluğu uyarı olarak bildirir (`--strict` uyarıyı hata sayar).
+4. **Hata hafızası.** Hata çıkınca `find-error` ile aranır. `TUTMADI (tekrar deneme)` satırları daha önce işe yaramamış çözümlerdir, tekrar denenmez. Yeni hata çözülünce `add-error ... --imza "parça|parça"` ile kaydedilir (her parça en az 8 karakter ya da 2 sözcük). Bulunan çözüm işe yaradıysa `used-error <id>` çalıştırılır; arama dosyayı değiştirmez. Kayıtlar JSONL'dir (`errors.jsonl`, bellek kökünde, projeler arası ortak). `COZUM_AGI_DIR` tanımlıysa kayıtlar o klasörde `kayitlar.jsonl` olarak aynı biçimle yazılır. Eski `ERRORS.md` okunur, ilk yazımda yedeği alınıp göç ettirilir (`--errors-file` yalnız bu eski dosyanın adıdır).
+
+Kayıt yeri `~/agent-memory/<proje>/`dir. `AGENT_MEMORY_DIR` ortam değişkeni veya `--root` ile değişir; geçmiş dosyasının adı `--history-file` ile değiştirilir.
 
 ## Sınırlar
 
-- Sır denetimi yaygın kalıpları arar. Her sırrı yakalamaz.
-- Eşzamanlı iki yazan için kilit yoktur.
-- Makineler arası eşitleme yapmaz.
+- Sır denetimi yaygın kalıpları (özel anahtar, AWS ve GitHub anahtarları, JWT, `password=` benzeri atamalar vb.) arar. Her sırrı yakalamaz.
+- Aynı dosyaya yazan oturumlar için yalnız süreçler arası kilit (`.lock` dosyası) ve `--base-sha` koruması vardır; elle düzenleme bu korumanın dışındadır.
+- Makineler arası eşitleme yapmaz; notu repoda tutup commit edin.
+- Komut şablonları dört araç için vardır (Claude Code, Codex CLI, Gemini CLI, OpenCode); diğerlerinde skill adıyla çağrılır.
+- Windows üzerinde Python 3.14 ile test edildi. macOS ve Linux'ta denenmedi; `python` yoksa `python3` kullanın.
+
+## Sık sorulan sorular
+
+**Claude Code ile Codex aynı devir notunu paylaşabilir mi?**
+Evet. İkisi de aynı `HANDOFF.md` dosyasını `handoff.py` üzerinden okuyup yazar. Notu repoda tutuyorsanız `--file HANDOFF.md` verin ve notu işin yapıldığı dalda commit edin.
+
+**Devir notuna yanlışlıkla parola ya da API anahtarı yazılırsa ne olur?**
+`save` yaygın sır kalıplarını bulduğunda kaydı reddeder, `check` ise bunu sorun olarak bildirir (çıkış kodu 1). İkisi de eşleşen değeri değil yalnız türü ve satır numarasını gösterir. Denetim her sırrı yakalamaz, bu yüzden nota sır yazmamak gerekir.
+
+**İki oturum aynı anda notu güncellerse biri diğerini ezer mi?**
+Ezmez. `save --base-sha`, not okunduktan sonra değiştiyse reddeder; ajan notu yeniden okuyup birleştirir. Yazma sırasında `.lock` dosyası kullanılır. Elle yapılan düzenlemeler bu korumanın dışındadır.
+
+**Bu bir ajan hafızası ya da vektör veritabanı mı?**
+Hayır. Tek bir Markdown notu ve bir JSONL hata kaydıdır; arama, bilinen çözümün imza parçalarıyla eşleşme yapar. Veritabanı, sunucu ya da ağ erişimi gerektirmez.
+
+**Skill hangi tetikleyicilerle devreye girer?**
+"Kaldığımız yerden devam et", "handoff'u oku", "devir notunu güncelle", "oturumu devret" gibi ifadelerle ya da İngilizce karşılıklarıyla.
 
 ## Test
 
@@ -60,8 +108,6 @@ Kayıt yeri `~/agent-memory/<proje>/`. `AGENT_MEMORY_DIR` veya `--root` ile değ
 python -m unittest discover -s tests
 ```
 
-Windows üzerinde Python 3.14 ile çalıştırıldı. macOS ve Linux'ta denenmedi; `python` yoksa `python3` kullanın.
-
 ## Lisans
 
-MIT
+[MIT](LICENSE)
