@@ -202,7 +202,12 @@ def migrate_legacy(folder, args, rows):
 
 def cmd_add_error(folder, args):
     belirti, kok, cozum = (" ".join(value.split()) for value in (args.symptom, args.cause, args.fix))
-    imza = "|".join(part.strip() for part in args.imza.split("|") if part.strip())
+    parts = [part.strip() for part in args.imza.split("|") if part.strip()]
+    short = [part for part in parts if not usable_signature(part)]
+    if short:
+        print("refused: signature too short (need 8+ characters or 2+ words): " + ", ".join(short), file=sys.stderr)
+        return 2
+    imza = "|".join(parts)
     reject_secrets("\n".join((belirti, kok, cozum, imza)))
     path = errors_path(folder)
     rows = migrate_legacy(folder, args, load_records(path))
@@ -212,13 +217,34 @@ def cmd_add_error(folder, args):
     return 0
 
 
+_TR = str.maketrans("çğıöşü", "cgiosu")
+
+
+def norm(text):
+    """Lower-case with Turkish letters folded to ASCII (İ/I handled before lower())."""
+    return str(text).replace("İ", "i").replace("I", "ı").lower().translate(_TR)
+
+
+def usable_signature(part):
+    return len(part.strip()) >= 8 or len(part.split()) >= 2
+
+
+def tag_text(value):
+    return " ".join(str(v) for v in value) if isinstance(value, list) else str(value or "")
+
+
 def matches(record, query):
-    words = query.casefold().split()
-    haystack = " ".join(str(record.get(k, "")) for k in ("belirti", "imza", "kok", "cozum", "etiket", "alan")).casefold()
+    words = norm(query).split()
+    fields = [record.get(k, "") for k in ("belirti", "imza", "kok", "cozum", "alan")] + [tag_text(record.get("etiket"))]
+    haystack = norm(" ".join(str(f) for f in fields))
     if words and all(word in haystack for word in words):
         return True
-    parts = [p.strip().casefold() for p in str(record.get("imza", "")).split("|") if p.strip()]
-    return any(part in query.casefold() for part in parts)
+    text = norm(query)
+    for part in str(record.get("imza", "")).split("|"):
+        part = norm(part).strip()
+        if part and usable_signature(part) and re.search(r"(?<!\w)" + re.escape(part) + r"(?!\w)", text):
+            return True
+    return False
 
 
 def render(record):
@@ -233,20 +259,26 @@ def render(record):
     return "\n".join(out)
 
 
-def cmd_find_error(folder, args):
-    """Print records matching every query word, or any "|" signature part found in the query."""
+def cmd_used_error(folder, args):
+    """Mark a record as "the fix worked": isabet + 1. Only this command changes isabet."""
     path = errors_path(folder)
     rows = load_records(path)
-    old = legacy_file(folder, args)
-    hits, touched = [], False
-    for index, (line, record) in enumerate(rows):
-        if record and matches(record, args.query):
+    for index, (_, record) in enumerate(rows):
+        if record and record.get("id") == args.id:
             record["isabet"] = int(record.get("isabet") or 0) + 1
             rows[index] = (dump(record), record)
-            hits.append(render(record))
-            touched = True
-    if touched:
-        write_records(path, [line for line, _ in rows])
+            write_records(path, [line for line, _ in rows])
+            print(f"{args.id} isabet={record['isabet']}")
+            return 0
+    print("no such id", file=sys.stderr)
+    return 1
+
+
+def cmd_find_error(folder, args):
+    """Print records matching every query word, or any "|" signature part found in the query."""
+    rows = load_records(errors_path(folder))
+    old = legacy_file(folder, args)
+    hits = [render(record) for _, record in rows if record and matches(record, args.query)]
     if old:
         words = args.query.casefold().split()
         for symptom, cause, fix in legacy_entries(read_text(old)):
@@ -276,6 +308,7 @@ def main(argv=None):
     for name in ("symptom", "cause", "fix"):
         error.add_argument(name)
     error.add_argument("--imza", default="", help='distinctive error fragments separated by "|"')
+    sub.add_parser("used-error", help="the fix of record <id> worked: isabet + 1").add_argument("id")
     sub.add_parser("find-error").add_argument("query")
     args = parser.parse_args(argv)
     if args.project in ("", ".", "..") or Path(args.project).name != args.project:

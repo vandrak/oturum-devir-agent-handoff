@@ -48,7 +48,7 @@ python $S find-error "port"
 
 Data lives in `~/agent-memory/<project>/`. Change it with `AGENT_MEMORY_DIR` or `--root`. Rename the history file with `--history-file`.
 
-Error memory: when an error appears, run `find-error` first. Lines marked `TUTMADI (tekrar deneme)` are fixes that already failed, so do not retry them. After solving a new error, record it with `add-error ... --imza "fragment|fragment"`. Records are JSONL (`errors.jsonl` in the memory root, shared by all projects). If `COZUM_AGI_DIR` is set, they go to `kayitlar.jsonl` there and are shared with the cozum agi. An old `ERRORS.md` is still read and, on the first write, backed up and migrated (`--errors-file` only names that legacy file).
+Error memory: when an error appears, run `find-error` first. Lines marked `TUTMADI (tekrar deneme)` are fixes that already failed, so do not retry them. After solving a new error, record it with `add-error ... --imza "fragment|fragment"` (each fragment 8+ characters or 2+ words). When a found fix worked, run `used-error <id>`; searching never changes the file. Records are JSONL (`errors.jsonl` in the memory root, shared by all projects). If `COZUM_AGI_DIR` is set, they go to `kayitlar.jsonl` there and are shared with the cozum agi. An old `ERRORS.md` is still read and, on the first write, backed up and migrated (`--errors-file` only names that legacy file).
 
 ## Limits
 

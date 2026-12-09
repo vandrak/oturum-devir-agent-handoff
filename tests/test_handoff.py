@@ -67,12 +67,41 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual((first["imza"], first["basarisiz"], first["isabet"]), ("EADDRINUSE|port 8080", [], 0))
         self.assertEqual(second["id"], "C002")
 
-    def test_find_by_signature_and_hit_count(self):
-        self.run_cli("add-error", "server will not start", "old process", "stop by PID", "--imza", "EADDRINUSE")
+    def test_find_by_signature_does_not_touch_file_and_used_error_counts(self):
+        path = Path(self.tmp.name) / "errors.jsonl"
+        self.run_cli("add-error", "server will not start", "old process", "stop by PID", "--imza", "listen EADDRINUSE")
+        before = path.read_bytes()
         found = self.run_cli("find-error", "Error: listen EADDRINUSE :::8080")
         self.assertEqual(found.returncode, 0)
         self.assertIn("stop by PID", found.stdout)
-        self.assertEqual(self.records(Path(self.tmp.name) / "errors.jsonl")[0]["isabet"], 1)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.run_cli("used-error", "C001").returncode, 0)
+        self.assertEqual(self.records(path)[0]["isabet"], 1)
+        self.assertEqual(self.run_cli("used-error", "C999").returncode, 1)
+
+    def test_short_signature_refused(self):
+        result = self.run_cli("add-error", "x", "c", "f", "--imza", "oops|listen EADDRINUSE")
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((Path(self.tmp.name) / "errors.jsonl").exists())
+
+    def test_signature_word_boundary_and_turkish_folding(self):
+        self.run_cli("add-error", "slow", "c", "f", "--imza", "cache hit")
+        self.assertEqual(self.run_cli("find-error", "got a cachehit in log").returncode, 1)
+        self.assertEqual(self.run_cli("find-error", "log: cache hit again").returncode, 0)
+        self.run_cli("add-error", "tr", "c", "f", "--imza", "bağlantı reddedildi")
+        self.assertEqual(self.run_cli("find-error", "BAGLANTI REDDEDILDI hatasi").returncode, 0)
+
+    def test_unknown_fields_and_list_tags_survive(self):
+        path = Path(self.tmp.name) / "errors.jsonl"
+        rec = {"id": "C001", "tarih": "2026-12-09", "alan": "", "belirti": "odd", "imza": "", "kok": "k",
+               "cozum": "z", "dogrulama": "", "etiket": ["alpha", "beta"], "basarisiz": [], "isabet": 0,
+               "eski_imza": "old sig"}
+        path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("find-error", "beta").returncode, 0)
+        self.run_cli("used-error", "C001")
+        self.run_cli("add-error", "next", "c", "f")
+        first = self.records(path)[0]
+        self.assertEqual((first["eski_imza"], first["etiket"], first["isabet"]), ("old sig", ["alpha", "beta"], 1))
 
     def test_failed_attempts_are_shown_as_tutmadi(self):
         path = Path(self.tmp.name) / "errors.jsonl"
