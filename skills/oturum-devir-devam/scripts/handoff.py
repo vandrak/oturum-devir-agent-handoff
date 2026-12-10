@@ -2,6 +2,7 @@
 """Session handoff and error-solution memory (JSONL, COZUM_AGI_DIR aware). Standard library only."""
 import argparse
 import contextlib
+import difflib
 import hashlib
 import json
 import os
@@ -14,25 +15,45 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+__version__ = "1.0.0"
+
 TEMPLATE = """# HANDOFF: {project}
 updated: {now}
 source: {source}
 branch: {branch}
 
 ## Now
--
+{now_body}
 
 ## Done (newest first, max 10)
--
+{done}
 
 ## Open tasks
-- [ ] [agent|user] task: why it waits
+{tasks}
 
 ## Decisions (do not reopen)
 -
 
 Verification: not verified
 """
+
+
+def render_note(project, source, branch, kind="default", done="-", now_body=None, tasks=None):
+    default_now, default_tasks = KINDS[kind]
+    return TEMPLATE.format(project=project, now=f"{datetime.now():%Y-%m-%d %H:%M}", source=source, branch=branch,
+                           now_body=now_body or default_now, done=done, tasks=tasks or default_tasks)
+
+# Template kinds for `init --template`: same required fields, different prompts in "Now" and "Open tasks".
+KINDS = {
+    "default": ("-", "- [ ] [agent|user] task: why it waits"),
+    "bugfix": ("- Symptom:\n- Reproduction:\n- Root cause (known or suspected):\n- Fix state:",
+               "- [ ] [agent] add a regression test: why it waits\n- [ ] [user] confirm the fix in the real environment"),
+    "feature": ("- Goal:\n- Acceptance criteria:\n- Slice in progress:",
+                "- [ ] [agent] next slice: depends on what\n- [ ] [user] decision needed: which option"),
+    "review": ("- Change under review:\n- Scope read so far:\n- Findings (file:line, severity):",
+               "- [ ] [agent] files not yet read: list them\n- [ ] [user] questions for the author"),
+}
+DEFAULT_MAX_TOKENS = 3000
 
 SECTIONS = {
     "Now": r"(?mi)^#+\s+(now|şimdi|simdi)\b",
@@ -58,6 +79,11 @@ REQUIRED = {
     "source:": r"(?mi)\b(source|kaynak)[*_]*:\s*\S",
     "Verification:": r"(?mi)^[\s>*_-]*(verification|doğrulama|dogrulama)[*_]*:|^#+\s+(verification|doğrulama|dogrulama)",
 }
+
+
+def approx_tokens(text):
+    """Rough size estimate (about 4 characters per token); no tokenizer needed."""
+    return (len(text) + 3) // 4
 
 
 def find_secrets(text):
@@ -156,8 +182,7 @@ def cmd_init(folder, args):
     target = Path(explicit).expanduser() if explicit else folder / "HANDOFF.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     branch = git_branch(target.parent) or "unknown"
-    text = TEMPLATE.format(project=target.parent.name if explicit else folder.name,
-                           now=f"{datetime.now():%Y-%m-%d %H:%M}", source=args.source, branch=branch)
+    text = render_note(target.parent.name if explicit else folder.name, args.source, branch, args.template)
     try:
         with target.open("x", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
@@ -197,7 +222,7 @@ def cmd_log(folder, args):
     return 0
 
 
-def check_text(text, repo=None, max_age_days=14):
+def check_text(text, repo=None, max_age_days=14, max_tokens=DEFAULT_MAX_TOKENS):
     """Return (problems, warnings). Problems always fail; warnings fail only with --strict."""
     problems = [f"missing field: {name}" for name, pattern in REQUIRED.items() if not re.search(pattern, text)]
     problems += [f"line {number}: possible {kind}" for number, kind in find_secrets(text)]
@@ -205,6 +230,9 @@ def check_text(text, repo=None, max_age_days=14):
     count = len(text.splitlines())
     if count > MAX_LINES:
         warnings.append(f"too long: {count} lines (max {MAX_LINES}); move detail to a history file")
+    size = approx_tokens(text)
+    if max_tokens and size > max_tokens:
+        warnings.append(f"large: about {size} tokens (budget {max_tokens}); summarize old Done items")
     date = DATE_FIELD.search(text)
     if date:
         try:
@@ -228,11 +256,13 @@ def check_text(text, repo=None, max_age_days=14):
 def cmd_check(folder, args):
     text = read_text(handoff_file(folder, args))
     repo = Path(args.repo).expanduser() if args.repo else None
-    problems, warnings = check_text(text, repo, args.max_age_days)
+    problems, warnings = check_text(text, repo, args.max_age_days, args.max_tokens)
     if args.strict:
         problems, warnings = problems + warnings, []
-    lines = problems + [f"warn: {item}" for item in warnings]
-    print("\n".join(lines) or "ok")
+    if args.json:
+        print(json.dumps({"ok": not problems, "problems": problems, "warnings": warnings}, ensure_ascii=False))
+    else:
+        print("\n".join(problems + [f"warn: {item}" for item in warnings]) or "ok")
     return 1 if problems else 0
 
 
@@ -240,8 +270,13 @@ def cmd_status(folder, args):
     target = handoff_file(folder, args)
     text = read_text(target)
     date, branch = DATE_FIELD.search(text), BRANCH_FIELD.search(text)
-    print(f"file: {target}\nsha: {sha8(text)}\nupdated: {date.group(1) if date else '-'}\n"
-          f"branch: {branch.group(1) if branch else '-'}\nlines: {len(text.splitlines())}")
+    info = {"file": str(target), "sha": sha8(text), "updated": date.group(1) if date else "-",
+            "branch": branch.group(1) if branch else "-", "lines": len(text.splitlines()),
+            "tokens": approx_tokens(text)}
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+    else:
+        print("\n".join(f"{key}: {value}" for key, value in info.items()))
     return 0
 
 
@@ -268,6 +303,59 @@ def cmd_save(folder, args):
     return 0
 
 
+def git_lines(repo, *git_args):
+    try:
+        out = subprocess.run(["git", "-C", str(repo), *git_args], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return out.stdout.splitlines() if out.returncode == 0 else []
+
+
+def safe_line(line):
+    """Commit subjects and file names go into a note: never let a secret-looking one through."""
+    line = " ".join(line.split())
+    return "(redacted: looks like a secret)" if find_secrets(line) else line
+
+
+def cmd_draft(folder, args):
+    """Print a note skeleton filled from git: recent commits as Done, uncommitted files as open tasks."""
+    repo = Path(args.repo).expanduser()
+    branch = git_branch(repo)
+    if not branch:
+        sys.exit(f"not a git repository (or detached HEAD): {repo}")
+    revs = f"{args.since}..HEAD" if args.since else f"-{max(args.commits, 1)}"
+    commits = git_lines(repo, "log", "--format=%h %s", revs)[:10]
+    status = git_lines(repo, "status", "--short")
+    stat = git_lines(repo, "diff", "--shortstat", "HEAD")
+    done = "\n".join(f"- {safe_line(line)}" for line in commits) or "-"
+    tasks = "\n".join(f"- [ ] [agent] uncommitted: {safe_line(line)}" for line in status[:15])
+    if len(status) > 15:
+        tasks += f"\n- [ ] [agent] uncommitted: {len(status) - 15} more files"
+    base = KINDS[args.template]
+    now = base[0] + (f"\n- Working tree: {safe_line(stat[0])}" if stat else "")
+    text = render_note(repo.resolve().name, "draft from git", branch, args.template, done=done,
+                       now_body=now, tasks=tasks or base[1])
+    if args.out:
+        atomic_write(Path(args.out).expanduser(), text)
+        print(f"draft: {args.out} (fill in Now, Open tasks, Decisions and Verification, then `save`)")
+    else:
+        print(text, end="")
+    return 0
+
+
+def cmd_diff(folder, args):
+    """Show what changed between the note and its last backup (or another file), as a unified diff."""
+    target = handoff_file(folder, args)
+    other = Path(args.against).expanduser() if args.against else target.with_name(f"{target.stem}.prev{target.suffix}")
+    if not other.exists():
+        sys.exit(f"missing: {other} (nothing to compare with)")
+    old, new = read_text(other).splitlines(), read_text(target).splitlines()
+    lines = list(difflib.unified_diff(old, new, other.name, target.name, lineterm="", n=1))
+    print("\n".join(lines) or "no differences")
+    return 0 if not lines else 1
+
+
 def cmd_restore(folder, args):
     """Put HANDOFF.prev.md back. The note being replaced is kept as HANDOFF.replaced-<time>.md."""
     target = folder / "HANDOFF.md" if not getattr(args, "file", None) else Path(args.file).expanduser()
@@ -282,7 +370,7 @@ def cmd_restore(folder, args):
     return 0
 
 
-# --- Error memory: JSONL, one record per line (same shape as the "cozum agi" store) ---
+# --- Error memory: JSONL, one record per line (a plain, shareable record shape) ---
 RECORD_FIELDS = ("id", "tarih", "alan", "belirti", "imza", "kok", "cozum", "dogrulama", "etiket", "basarisiz", "isabet")
 
 
@@ -470,10 +558,13 @@ def main(argv=None):
     parser.add_argument("--history-file", default=os.environ.get("AGENT_HISTORY_FILE", "HISTORY.md"))
     parser.add_argument("--errors-file", default=os.environ.get("AGENT_ERRORS_FILE", "ERRORS.md"),
                         help="legacy Markdown error file, read once and migrated to JSONL")
+    parser.add_argument("--version", action="version", version=f"handoff.py {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     parser.add_argument("--file", default=os.environ.get("AGENT_HANDOFF_FILE"),
                         help="use this file instead of <root>/<project>/HANDOFF.md (e.g. a repo's HANDOFF.md)")
-    sub.add_parser("init").add_argument("--source", default="manual")
+    init = sub.add_parser("init")
+    init.add_argument("--source", default="manual")
+    init.add_argument("--template", choices=sorted(KINDS), default="default", help="prompts for a kind of work")
     sub.add_parser("read").add_argument("--lines", type=int, default=60)
     sub.add_parser("backup")
     sub.add_parser("log").add_argument("message")
@@ -481,7 +572,18 @@ def main(argv=None):
     check.add_argument("--strict", action="store_true")
     check.add_argument("--repo", default=None, help="git folder; the note's branch: must match its current branch")
     check.add_argument("--max-age-days", type=int, default=14)
-    sub.add_parser("status", help="print path, content hash (for save --base-sha), updated, branch")
+    check.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, help="size budget, 0 turns it off")
+    check.add_argument("--json", action="store_true", help="machine-readable result")
+    status = sub.add_parser("status", help="print path, content hash (for save --base-sha), updated, branch, size")
+    status.add_argument("--json", action="store_true")
+    draft = sub.add_parser("draft", help="print a note skeleton filled from git history and working tree")
+    draft.add_argument("--repo", default=".")
+    draft.add_argument("--commits", type=int, default=8, help="how many recent commits (default 8)")
+    draft.add_argument("--since", default=None, help="git ref; commits after it instead of --commits")
+    draft.add_argument("--template", choices=sorted(KINDS), default="default")
+    draft.add_argument("--out", default=None, help="write to this file instead of stdout")
+    diff = sub.add_parser("diff", help="unified diff of the note against its last backup (exit 1 if different)")
+    diff.add_argument("--against", default=None, help="compare with this file instead of HANDOFF.prev.md")
     save = sub.add_parser("save", help="replace the note from a draft file: scan, check, backup, atomic swap")
     save.add_argument("draft")
     save.add_argument("--base-sha", default=None, help="hash from `status`; refuse if the note changed since")

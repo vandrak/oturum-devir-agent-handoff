@@ -200,3 +200,78 @@ class ConcurrencyTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+class NewFeaturesTest(Base):
+    def test_init_templates(self):
+        for kind, marker in (("bugfix", "Root cause"), ("feature", "Acceptance criteria"), ("review", "Findings")):
+            self.file.unlink(missing_ok=True)
+            self.assertEqual(self.cli("init", "--template", kind).returncode, 0)
+            self.assertIn(marker, self.file.read_text(encoding="utf-8"))
+        self.assertEqual(self.cli("init", "--template", "nope").returncode, 2)
+
+    def test_check_json_and_token_budget(self):
+        self.write(note(extra="- " + "word " * 200 + "\n"))
+        out = self.cli("check", "--json", "--max-tokens", "50")
+        data = json.loads(out.stdout)
+        self.assertTrue(data["ok"])
+        self.assertTrue(any("large:" in w for w in data["warnings"]))
+        self.assertEqual(self.cli("check", "--strict", "--max-tokens", "50").returncode, 1)
+        self.assertEqual(self.cli("check", "--strict", "--max-tokens", "0").returncode, 0)
+
+    def test_status_json_has_tokens(self):
+        self.write(note())
+        data = json.loads(self.cli("status", "--json").stdout)
+        self.assertEqual(set(data), {"file", "sha", "updated", "branch", "lines", "tokens"})
+        self.assertGreater(data["tokens"], 0)
+
+    def test_diff_against_backup(self):
+        self.write(note())
+        self.assertIn("missing", self.cli("diff").stderr)
+        self.cli("backup")
+        self.assertEqual(self.cli("diff").stdout.strip(), "no differences")
+        self.write(note(extra="- added line\n"))
+        out = self.cli("diff")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("+- added line", out.stdout)
+
+    def test_draft_from_git(self):
+        repo = self.root / "work"
+        repo.mkdir()
+        git(repo, "init", "-b", "feat-x")
+        (repo / "a.txt").write_text("1\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-m", "first change")
+        (repo / "a.txt").write_text("2\n")
+        git(repo, "commit", "-am", "second change")
+        (repo / "b.txt").write_text("new\n")
+        out = self.cli("draft", "--repo", str(repo))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        text = out.stdout
+        self.assertIn("branch: feat-x", text)
+        self.assertLess(text.index("second change"), text.index("first change"))
+        self.assertIn("uncommitted: ?? b.txt", text)
+        draft = self.root / "d.md"
+        self.assertEqual(self.cli("draft", "--repo", str(repo), "--out", str(draft)).returncode, 0)
+        self.assertEqual(self.cli("--file", str(draft), "check", "--repo", str(repo)).returncode, 0)
+
+    def test_draft_redacts_secret_like_subject(self):
+        repo = self.root / "work"
+        repo.mkdir()
+        git(repo, "init", "-b", "main")
+        (repo / "a.txt").write_text("1\n")
+        git(repo, "add", "a.txt")
+        fake = "gh" + "p_" + "A1b2C3d4" * 5
+        git(repo, "commit", "-m", f"oops {fake}")
+        out = self.cli("draft", "--repo", str(repo)).stdout
+        self.assertNotIn(fake, out)
+        self.assertIn("redacted", out)
+
+    def test_draft_outside_git_fails(self):
+        out = self.cli("draft", "--repo", str(self.root))
+        self.assertNotEqual(out.returncode, 0)
