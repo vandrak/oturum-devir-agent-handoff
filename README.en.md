@@ -131,6 +131,10 @@ Current version 1.0.0 (`python handoff.py --version`). Changes are listed in [CH
 python -m unittest discover -s tests
 ```
 
+## Author
+
+Built by [Süleyman Arif Gürü](https://www.sektorpostasi.com/yazarlar/suleyman-arif-guru/), a digital marketing and SEO specialist. He writes about Turkish SEO, AI search and measurement on [Sektör Postası](https://www.sektorpostasi.com/); more tools at [github.com/vandrak](https://github.com/vandrak).
+
 ## License
 
 [MIT](LICENSE)

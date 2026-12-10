@@ -131,6 +131,10 @@ Geçerli sürüm 1.0.0 (`python handoff.py --version`). Değişiklikler [CHANGEL
 python -m unittest discover -s tests
 ```
 
+## Geliştiren
+
+[Süleyman Arif Gürü](https://www.sektorpostasi.com/yazarlar/suleyman-arif-guru/), dijital pazarlama ve SEO uzmanı. Türkçe SEO, yapay zekâ araması ve ölçümleme üzerine yazılarını [Sektör Postası](https://www.sektorpostasi.com/)'nda yayımlıyor; diğer araçları için [github.com/vandrak](https://github.com/vandrak).
+
 ## Lisans
 
 [MIT](LICENSE)
