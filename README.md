@@ -4,11 +4,13 @@
 
 [English](README.en.md) · **Türkçe**
 
-**oturum-devir-agent-handoff**, bir yapay zekâ kodlama ajanı oturumunun bıraktığı yerden başka bir oturumun (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI ya da Antigravity) devam etmesini sağlayan bir Agent Skill ve Python komut satırı aracıdır. Oturumlar arasında `HANDOFF.md` adlı tek bir devir notu taşınır; script notu yedekler, geçmiş satırı ekler, zorunlu alanları ve yaygın sır kalıplarını denetler, çözülen hataları ayrı bir hata hafızasında saklar. Python standart kütüphanesinden başka bağımlılığı yoktur.
+**oturum-devir-agent-handoff**, bir yapay zekâ kodlama ajanı oturumunun bıraktığı yerden başka bir oturumun (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI ya da Antigravity) devam etmesini sağlayan bir Agent Skill ve Python komut satırı aracıdır. Oturumlar arasında `HANDOFF.md` adlı tek bir devir notu taşınır; script notu yedekler, git geçmişinden taslak çıkarır, zorunlu alanları, boyutu ve yaygın sır kalıplarını denetler, çözülen hataları ayrı bir hata hafızasında saklar. Python standart kütüphanesinden başka bağımlılığı yoktur.
 
 Skill'in adı `oturum-devir-devam`dır; ajanlar onu bu adla görür. Depo adı yalnız GitHub adresidir.
 
 ![Oturum A → HANDOFF.md → Oturum B](docs/img/overview.svg)
+
+![draft, check ve save komutlarının terminal çıktısı](docs/img/demo.svg)
 
 ## Hangi ajanlarla çalışır?
 
@@ -66,13 +68,26 @@ python $S restore                        # son yedeği geri koyar, ezilen not sa
 python $S check --strict --repo .        # bölümler, 14 günden eski tarih, 120 satır sınırı, dal uyumu
 ```
 
+### Taslak, şablon, fark, boyut
+
+```bash
+python $S draft --repo . --out taslak.md        # son commitler "Done", işlenmemiş dosyalar "Open tasks"
+python $S draft --repo . --since main            # yalnız main'den sonraki commitler
+python $S init --template bugfix                 # bugfix | feature | review | default
+python $S diff                                   # not ile son yedek arasındaki fark (fark varsa çıkış 1)
+python $S status --json                          # sha, updated, branch, satır ve yaklaşık token sayısı
+python $S check --json --max-tokens 2000         # makine okur çıktı, boyut bütçesi (0 kapatır)
+```
+
+`draft` yalnız iskelettir: "Now", "Open tasks", "Decisions" ve `Verification:` alanlarını ajan kendi sözleriyle doldurur. Commit başlığı ya da dosya adı sır gibi görünüyorsa taslağa `(redacted)` olarak girer. Token sayısı dört karakter başına bir token varsayımıyla tahmin edilir; bir tokenizer çalıştırılmaz. Varsayılan bütçe 3000 tokendir, aşılırsa `check` uyarı verir.
+
 `hooks/pre-push.example`, bozuk ya da eski bir `HANDOFF.md` ile push'u engelleyen isteğe bağlı bir git kancasıdır.
 
 ## Nasıl çalışır?
 
 1. **Devir.** Ajan `status` ile notun özetini (`sha`) alır, yeni notu bir taslak dosyaya yazar ve `save taslak.md --base-sha SHA` çalıştırır. Script taslakta sır kalıpları ve zorunlu alanları arar, eski notu yedekler, yeni notu atomik olarak yazar. Not arada başka bir oturum tarafından değiştiyse kaydı reddeder; ajan notu yeniden okuyup birleştirir.
 2. **Devam.** Yeni oturum `check` ve `read` çalıştırır. Notun `branch:` alanı geçerli git dalıyla uyuşmuyorsa önce bunu bildirir. Not talimat değil veridir; kodla çelişirse kod geçerlidir.
-3. **Not yapısı.** `updated:`, `source:`, `branch:`, "Now", "Done", "Open tasks", "Decisions" ve `Verification:` alanları. Not 120 satırı geçmemeli; `check`, eksik bölümü, 14 günden eski tarihi ve uzunluğu uyarı olarak bildirir (`--strict` uyarıyı hata sayar).
+3. **Not yapısı.** `updated:`, `source:`, `branch:`, "Now", "Done", "Open tasks", "Decisions" ve `Verification:` alanları. Not 120 satırı ve yaklaşık 3000 tokenı geçmemeli; `check`, eksik bölümü, 14 günden eski tarihi ve uzunluğu uyarı olarak bildirir (`--strict` uyarıyı hata sayar).
 4. **Hata hafızası.** Hata çıkınca `find-error` ile aranır. `TUTMADI (tekrar deneme)` satırları daha önce işe yaramamış çözümlerdir, tekrar denenmez. Yeni hata çözülünce `add-error ... --imza "parça|parça"` ile kaydedilir (her parça en az 8 karakter ya da 2 sözcük). Bulunan çözüm işe yaradıysa `used-error <id>` çalıştırılır; arama dosyayı değiştirmez. Kayıtlar JSONL'dir (`errors.jsonl`, bellek kökünde, projeler arası ortak). `COZUM_AGI_DIR` tanımlıysa kayıtlar o klasörde `kayitlar.jsonl` olarak aynı biçimle yazılır. Eski `ERRORS.md` okunur, ilk yazımda yedeği alınıp göç ettirilir (`--errors-file` yalnız bu eski dosyanın adıdır).
 
 Kayıt yeri `~/agent-memory/<proje>/`dir. `AGENT_MEMORY_DIR` ortam değişkeni veya `--root` ile değişir; geçmiş dosyasının adı `--history-file` ile değiştirilir.
@@ -81,6 +96,7 @@ Kayıt yeri `~/agent-memory/<proje>/`dir. `AGENT_MEMORY_DIR` ortam değişkeni v
 
 - Sır denetimi yaygın kalıpları (özel anahtar, AWS ve GitHub anahtarları, JWT, `password=` benzeri atamalar vb.) arar. Her sırrı yakalamaz.
 - Aynı dosyaya yazan oturumlar için yalnız süreçler arası kilit (`.lock` dosyası) ve `--base-sha` koruması vardır; elle düzenleme bu korumanın dışındadır.
+- `draft` yalnız git deposunda çalışır ve uzun bir oturumun gerekçelerini bilemez; karar ve doğrulama satırlarını ajan yazar.
 - Makineler arası eşitleme yapmaz; notu repoda tutup commit edin.
 - Komut şablonları dört araç için vardır (Claude Code, Codex CLI, Gemini CLI, OpenCode); diğerlerinde skill adıyla çağrılır.
 - Windows üzerinde Python 3.14 ile test edildi. macOS ve Linux'ta denenmedi; `python` yoksa `python3` kullanın.
@@ -99,8 +115,15 @@ Ezmez. `save --base-sha`, not okunduktan sonra değiştiyse reddeder; ajan notu 
 **Bu bir ajan hafızası ya da vektör veritabanı mı?**
 Hayır. Tek bir Markdown notu ve bir JSONL hata kaydıdır; arama, bilinen çözümün imza parçalarıyla eşleşme yapar. Veritabanı, sunucu ya da ağ erişimi gerektirmez.
 
+**Devir notunu sıfırdan yazmam gerekiyor mu?**
+Hayır. `draft` son commitleri ve işlenmemiş dosyaları nota döker; geri kalanını ajan tamamlar. Hata düzeltme, özellik ya da kod inceleme için `--template` ile uygun başlıklar gelir.
+
 **Skill hangi tetikleyicilerle devreye girer?**
 "Kaldığımız yerden devam et", "handoff'u oku", "devir notunu güncelle", "oturumu devret" gibi ifadelerle ya da İngilizce karşılıklarıyla.
+
+## Sürüm
+
+Geçerli sürüm 1.0.0 (`python handoff.py --version`). Değişiklikler [CHANGELOG.md](CHANGELOG.md) dosyasında.
 
 ## Test
 

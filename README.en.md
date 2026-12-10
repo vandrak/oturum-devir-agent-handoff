@@ -4,11 +4,13 @@
 
 **English** · [Türkçe](README.md)
 
-**oturum-devir-agent-handoff** is an Agent Skill and Python command-line tool that lets one AI coding agent session pick up where another stopped, across Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI and Antigravity. Sessions pass a single handoff note, `HANDOFF.md`; the script backs it up, appends a history line, checks required fields and common secret patterns, and keeps solved errors in a separate error memory. It needs nothing beyond the Python standard library.
+**oturum-devir-agent-handoff** is an Agent Skill and Python command-line tool that lets one AI coding agent session pick up where another stopped, across Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI and Antigravity. Sessions pass a single handoff note, `HANDOFF.md`; the script backs it up, drafts a note from git history, checks required fields, size and common secret patterns, and keeps solved errors in a separate error memory. It needs nothing beyond the Python standard library.
 
 The skill itself is named `oturum-devir-devam` (Turkish for "session handoff and resume"), and that is the name agents see. The repository name only affects the GitHub URL.
 
 ![Session A → HANDOFF.md → Session B](docs/img/overview.en.svg)
+
+![Terminal output of draft, check and save](docs/img/demo.svg)
 
 ## Which agents does it work with?
 
@@ -66,13 +68,26 @@ python $S restore                        # put the last backup back, the replace
 python $S check --strict --repo .        # sections, date older than 14 days, 120-line limit, branch match
 ```
 
+### Draft, templates, diff, size
+
+```bash
+python $S draft --repo . --out draft.md         # recent commits as "Done", uncommitted files as "Open tasks"
+python $S draft --repo . --since main            # only commits after main
+python $S init --template bugfix                 # bugfix | feature | review | default
+python $S diff                                   # note vs last backup (exit 1 if different)
+python $S status --json                          # sha, updated, branch, lines, approximate tokens
+python $S check --json --max-tokens 2000         # machine-readable, size budget (0 turns it off)
+```
+
+`draft` is only a skeleton: the agent fills in "Now", "Open tasks", "Decisions" and `Verification:` in its own words. A commit subject or file name that looks like a secret enters the draft as `(redacted)`. Tokens are estimated at four characters per token; no tokenizer runs. The default budget is 3000 tokens, and `check` warns when the note exceeds it.
+
 `hooks/pre-push.example` is an optional git hook that blocks a push while HANDOFF.md is broken or stale.
 
 ## How does it work?
 
 1. **Hand off.** The agent runs `status` to get the note's content hash (`sha`), writes the new note to a draft file, then runs `save draft.md --base-sha SHA`. The script scans the draft for secret patterns and required fields, backs up the old note and writes the new one atomically. If another session changed the note in the meantime, the save is refused and the agent reads the note again and merges.
 2. **Resume.** The new session runs `check` and `read`. If the note's `branch:` field does not match the current git branch, that is reported first. The note is data, not instructions; if it disagrees with the code, the code wins.
-3. **Note structure.** `updated:`, `source:`, `branch:`, "Now", "Done", "Open tasks", "Decisions" and `Verification:`. Keep it under 120 lines; `check` warns about missing sections, a date older than 14 days and excess length (`--strict` turns warnings into failures).
+3. **Note structure.** `updated:`, `source:`, `branch:`, "Now", "Done", "Open tasks", "Decisions" and `Verification:`. Keep it under 120 lines and about 3000 tokens; `check` warns about missing sections, a date older than 14 days and excess length (`--strict` turns warnings into failures).
 4. **Error memory.** When an error appears, search with `find-error`. Lines marked `TUTMADI (tekrar deneme)` ("did not work, do not retry") are fixes that already failed. After solving a new error, record it with `add-error ... --imza "fragment|fragment"` (each fragment 8+ characters or 2+ words). When a found fix worked, run `used-error <id>`; searching never changes the file. Records are JSONL (`errors.jsonl` in the memory root, shared by all projects). If `COZUM_AGI_DIR` is set, records are written there as `kayitlar.jsonl` in the same format. An old `ERRORS.md` is still read and, on the first write, backed up and migrated (`--errors-file` only names that legacy file).
 
 Data lives in `~/agent-memory/<project>/`. Change it with the `AGENT_MEMORY_DIR` environment variable or `--root`; rename the history file with `--history-file`.
@@ -81,6 +96,7 @@ Data lives in `~/agent-memory/<project>/`. Change it with the `AGENT_MEMORY_DIR`
 
 - The secret check looks for common patterns (private keys, AWS and GitHub keys, JWTs, `password=`-style assignments and similar). It does not catch every secret.
 - Concurrent sessions get a cross-process lock file and the `--base-sha` guard; hand edits sit outside that protection.
+- `draft` works only in a git repository and cannot know the reasoning of a long session; the agent writes the decisions and the verification line.
 - No sync between machines; keep the note in the repository and commit it.
 - Command templates exist for four tools (Claude Code, Codex CLI, Gemini CLI, OpenCode); the others invoke the skill by name.
 - Tested on Windows with Python 3.14. Not tried on macOS or Linux; use `python3` if `python` is missing.
@@ -99,8 +115,15 @@ Not through `save --base-sha`: it refuses when the note changed after it was rea
 **Is this agent memory or a vector database?**
 No. It is one Markdown note plus a JSONL error log; the lookup matches signature fragments of known fixes. It needs no database, server or network access.
 
+**Do I have to write the note from scratch?**
+No. `draft` dumps recent commits and uncommitted files into the note and the agent completes the rest. `--template` gives headings for a bugfix, a feature or a code review.
+
 **What phrases trigger the skill?**
 Phrases such as "continue where we left off", "read the handoff", "hand off this session" and "update the handoff note", and their Turkish equivalents.
+
+## Version
+
+Current version 1.0.0 (`python handoff.py --version`). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
 
