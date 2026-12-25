@@ -4,6 +4,8 @@
 
 [English](README.en.md) · **Türkçe**
 
+![Python stdlib](https://img.shields.io/badge/python-3.9%2B%20stdlib-3776AB) [![Release](https://img.shields.io/github/v/release/vandrak/oturum-devir-agent-handoff)](https://github.com/vandrak/oturum-devir-agent-handoff/releases) ![License](https://img.shields.io/badge/license-MIT-green)
+
 **oturum-devir-agent-handoff**, bir yapay zekâ kodlama ajanı oturumunun bıraktığı yerden başka bir oturumun (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI ya da Antigravity) devam etmesini sağlayan bir Agent Skill ve Python komut satırı aracıdır. Oturumlar arasında `HANDOFF.md` adlı tek bir devir notu taşınır; script notu yedekler, git geçmişinden taslak çıkarır, zorunlu alanları, boyutu ve yaygın sır kalıplarını denetler, çözülen hataları ayrı bir hata hafızasında saklar. Python standart kütüphanesinden başka bağımlılığı yoktur.
 
 Skill'in adı `oturum-devir-devam`dır; ajanlar onu bu adla görür. Depo adı yalnız GitHub adresidir.
@@ -30,7 +32,7 @@ Skill, `SKILL.md` içeren klasör düzenini (Agent Skills) okuyan her ajanda ça
 
 ## Nasıl kurulur?
 
-Gereken: Python 3.8 veya üstü.
+Gereken: Python 3.9 veya üstü (yalnız standart kütüphane).
 
 ```bash
 git clone https://github.com/vandrak/oturum-devir-agent-handoff
@@ -68,18 +70,30 @@ python $S restore                        # son yedeği geri koyar, ezilen not sa
 python $S check --strict --repo .        # bölümler, 14 günden eski tarih, 120 satır sınırı, dal uyumu
 ```
 
-### Taslak, şablon, fark, boyut
+### Taslak, şablon, fark, boyut, arşivleme
+
+| Komut | Ne yapar? |
+|---|---|
+| `draft --repo . --out taslak.md` | Son commitleri "Done", işlenmemiş dosyaları "Open tasks" olarak yazar. |
+| `draft --carry-over` | Mevcut `HANDOFF.md` içindeki "Decisions" ve işaretlenmemiş "Open tasks" maddelerini yeni taslağa taşır. |
+| `init --template bugfix` | `bugfix \| feature \| review \| default` başlıklarıyla not oluşturur. |
+| `compact [--keep-done 10] [--dry-run] [--history-file]` | "Done" listesinde en yeni 10 maddeyi tutar, eskileri tarihli blok olarak geçmiş dosyasına arşivler; `--dry-run` önizler. |
+| `diff` | Not ile son yedek arasındaki fark (fark varsa çıkış 1). |
+| `status --json` / `check --json --max-tokens 2000` | sha, updated, branch, satır ve yaklaşık token sayısı; boyut bütçesi (0 kapatır). |
 
 ```bash
 python $S draft --repo . --out taslak.md        # son commitler "Done", işlenmemiş dosyalar "Open tasks"
+python $S draft --repo . --carry-over --out taslak.md  # açık iş ve kararları mevcut nottan taşı
 python $S draft --repo . --since main            # yalnız main'den sonraki commitler
 python $S init --template bugfix                 # bugfix | feature | review | default
+python $S compact --dry-run                      # arşivlenecek "Done" maddelerini önizle
+python $S compact --keep-done 10 --history-file HISTORY.md  # eski "Done" maddelerini arşivle
 python $S diff                                   # not ile son yedek arasındaki fark (fark varsa çıkış 1)
 python $S status --json                          # sha, updated, branch, satır ve yaklaşık token sayısı
 python $S check --json --max-tokens 2000         # makine okur çıktı, boyut bütçesi (0 kapatır)
 ```
 
-`draft` yalnız iskelettir: "Now", "Open tasks", "Decisions" ve `Verification:` alanlarını ajan kendi sözleriyle doldurur. Commit başlığı ya da dosya adı sır gibi görünüyorsa taslağa `(redacted)` olarak girer. Token sayısı dört karakter başına bir token varsayımıyla tahmin edilir; bir tokenizer çalıştırılmaz. Varsayılan bütçe 3000 tokendir, aşılırsa `check` uyarı verir.
+`draft` yalnız iskelettir: "Now", "Open tasks", "Decisions" ve `Verification:` alanlarını ajan kendi sözleriyle doldurur. Commit başlığı ya da dosya adı sır gibi görünüyorsa taslağa `(redacted)` olarak girer. `--carry-over`, önceki nottaki kararları ve `[ ]` ile işaretlenmemiş açık görevleri korur; yeni taslakta bunlar korunup `save --base-sha SHA` ile kaydedilir. `compact` eski "Done" maddelerini silmez: notu yedekler ve tarihli blok hâlinde geçmiş dosyasına ekler. Token sayısı dört karakter başına bir token varsayımıyla tahmin edilir; bir tokenizer çalıştırılmaz. Varsayılan bütçe 3000 tokendir, aşılırsa `check` uyarı verir.
 
 `hooks/pre-push.example`, bozuk ya da eski bir `HANDOFF.md` ile push'u engelleyen isteğe bağlı bir git kancasıdır.
 
@@ -123,7 +137,7 @@ Hayır. `draft` son commitleri ve işlenmemiş dosyaları nota döker; geri kala
 
 ## Sürüm
 
-Geçerli sürüm 1.0.0 (`python handoff.py --version`). Değişiklikler [CHANGELOG.md](CHANGELOG.md) dosyasında.
+Geçerli sürüm 1.1.0 (`python skills/oturum-devir-devam/scripts/handoff.py --version`). Değişiklikler [CHANGELOG.md](CHANGELOG.md) dosyasında.
 
 ## Test
 

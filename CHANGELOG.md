@@ -3,6 +3,14 @@
 Biçim: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Sürümleme: [SemVer](https://semver.org/).
 Format: Keep a Changelog. Versioning: SemVer.
 
+## [1.1.0] - 2026-12-25
+
+### Eklendi / Added
+- `draft --carry-over`: mevcut `HANDOFF.md` içindeki "Decisions" ve işaretlenmemiş "Open tasks" maddelerini yeni taslağa taşır. / Carries Decisions and unchecked Open tasks from the existing note into the new draft.
+- `compact [--keep-done 10] [--dry-run] [--history-file]`: "Done" listesinde en yeni N maddeyi tutar, eskileri tarihli blok hâlinde geçmiş dosyasına arşivler; yedek alır, `--dry-run` yalnız önizler. / Keeps the newest N Done items, archives the rest to the history file with a dated block and backup; `--dry-run` previews without writing.
+- Sürüm düzeltmesi: `handoff.py --version` → `1.1.0`, `SKILL.md` `metadata.version: "1.1.0"`, TR/EN README ve `AGENTS.md` güncellendi. / Version alignment across script, skill metadata and docs.
+- Testler: 58/58 geçiyor. / 58/58 tests passing.
+
 ## [1.0.0] - 2026-12-10
 
 İlk açık sürüm. / First public release.

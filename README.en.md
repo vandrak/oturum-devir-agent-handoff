@@ -4,6 +4,8 @@
 
 **English** · [Türkçe](README.md)
 
+![Python stdlib](https://img.shields.io/badge/python-3.9%2B%20stdlib-3776AB) [![Release](https://img.shields.io/github/v/release/vandrak/oturum-devir-agent-handoff)](https://github.com/vandrak/oturum-devir-agent-handoff/releases) ![License](https://img.shields.io/badge/license-MIT-green)
+
 **oturum-devir-agent-handoff** is an Agent Skill and Python command-line tool that lets one AI coding agent session pick up where another stopped, across Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, Copilot CLI and Antigravity. Sessions pass a single handoff note, `HANDOFF.md`; the script backs it up, drafts a note from git history, checks required fields, size and common secret patterns, and keeps solved errors in a separate error memory. It needs nothing beyond the Python standard library.
 
 The skill itself is named `oturum-devir-devam` (Turkish for "session handoff and resume"), and that is the name agents see. The repository name only affects the GitHub URL.
@@ -30,7 +32,7 @@ It works in any agent that reads the `SKILL.md` folder layout (Agent Skills). `k
 
 ## How do I install it?
 
-Needs Python 3.8 or newer.
+Needs Python 3.9 or newer (standard library only).
 
 ```bash
 git clone https://github.com/vandrak/oturum-devir-agent-handoff
@@ -68,18 +70,30 @@ python $S restore                        # put the last backup back, the replace
 python $S check --strict --repo .        # sections, date older than 14 days, 120-line limit, branch match
 ```
 
-### Draft, templates, diff, size
+### Draft, templates, diff, size, archive
+
+| Command | What it does |
+|---|---|
+| `draft --repo . --out draft.md` | Puts recent commits in "Done" and uncommitted files in "Open tasks". |
+| `draft --carry-over` | Carries "Decisions" and unchecked "Open tasks" from the existing `HANDOFF.md` into the new draft. |
+| `init --template bugfix` | Creates a note with `bugfix \| feature \| review \| default` headings. |
+| `compact [--keep-done 10] [--dry-run] [--history-file]` | Keeps the newest 10 "Done" items and archives older ones as a dated block; `--dry-run` previews. |
+| `diff` | Difference between the note and the last backup (exit 1 if different). |
+| `status --json` / `check --json --max-tokens 2000` | sha, updated, branch, lines, approximate tokens; size budget (0 turns it off). |
 
 ```bash
 python $S draft --repo . --out draft.md         # recent commits as "Done", uncommitted files as "Open tasks"
+python $S draft --repo . --carry-over --out draft.md  # carry open tasks and decisions from the current note
 python $S draft --repo . --since main            # only commits after main
 python $S init --template bugfix                 # bugfix | feature | review | default
+python $S compact --dry-run                      # preview which "Done" items would be archived
+python $S compact --keep-done 10 --history-file HISTORY.md  # archive older "Done" items
 python $S diff                                   # note vs last backup (exit 1 if different)
 python $S status --json                          # sha, updated, branch, lines, approximate tokens
 python $S check --json --max-tokens 2000         # machine-readable, size budget (0 turns it off)
 ```
 
-`draft` is only a skeleton: the agent fills in "Now", "Open tasks", "Decisions" and `Verification:` in its own words. A commit subject or file name that looks like a secret enters the draft as `(redacted)`. Tokens are estimated at four characters per token; no tokenizer runs. The default budget is 3000 tokens, and `check` warns when the note exceeds it.
+`draft` is only a skeleton: the agent fills in "Now", "Open tasks", "Decisions" and `Verification:` in its own words. A commit subject or file name that looks like a secret enters the draft as `(redacted)`. `--carry-over` preserves decisions and unchecked (`[ ]`) open tasks from the previous note; save the result with `save --base-sha SHA`. `compact` does not delete old "Done" items: it backs up the note and appends them as a dated block to the history file. Tokens are estimated at four characters per token; no tokenizer runs. The default budget is 3000 tokens, and `check` warns when the note exceeds it.
 
 `hooks/pre-push.example` is an optional git hook that blocks a push while HANDOFF.md is broken or stale.
 
@@ -123,7 +137,7 @@ Phrases such as "continue where we left off", "read the handoff", "hand off this
 
 ## Version
 
-Current version 1.0.0 (`python handoff.py --version`). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Current version 1.1.0 (`python skills/oturum-devir-devam/scripts/handoff.py --version`). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
 
