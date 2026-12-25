@@ -275,3 +275,73 @@ class NewFeaturesTest(Base):
     def test_draft_outside_git_fails(self):
         out = self.cli("draft", "--repo", str(self.root))
         self.assertNotEqual(out.returncode, 0)
+
+    def test_draft_carry_over_keeps_decisions_and_open_tasks(self):
+        repo = self.root / "work"
+        repo.mkdir()
+        git(repo, "init", "-b", "main")
+        (repo / "a.txt").write_text("1\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-m", "new commit")
+        secret = "gh" + "p_" + "A1b2C3d4" * 5
+        text = (f"# HANDOFF: work\nupdated: {datetime.now():%Y-%m-%d %H:%M}\n"
+                f"source: test\nbranch: main\n\n## Now\n- current\n\n"
+                "## Done\n- older commit\n\n## Open tasks\n"
+                "- [ ] [agent] keep this task\n- [x] [agent] finished task\n"
+                f"- [ ] [agent] token: {secret}\n\n"
+                "## Decisions (do not reopen)\n- decision one\n- decision two\n\n"
+                "Verification: ok\n")
+        self.write(text)
+        out = self.cli("draft", "--repo", str(repo), "--carry-over")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        draft = out.stdout
+        self.assertIn("- decision one", draft)
+        self.assertIn("- decision two", draft)
+        self.assertIn("- [ ] [agent] keep this task", draft)
+        self.assertNotIn("finished task", draft)
+        self.assertNotIn(secret, draft)
+        self.assertIn("redacted", draft)
+        self.assertIn("new commit", draft)
+        self.assertNotIn("older commit", draft)
+        path = self.root / "carry.md"
+        path.write_text(draft, encoding="utf-8", newline="\n")
+        self.assertEqual(self.cli("--file", str(path), "check", "--strict", "--repo", str(repo)).returncode, 0)
+
+    def test_compact_archives_old_done_and_keeps_valid_note(self):
+        items = "\n".join(f"- done item {i:02d}" for i in range(1, 26))
+        text = note(extra="\n" * 130 + "\n## Done\n" + items + "\n")
+        self.write(text)
+        self.assertIn("too long", self.cli("check").stdout)
+        dry = self.cli("compact", "--keep-done", "10", "--dry-run", "--history-file", "GECMIS.md")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("archive 15", dry.stdout)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), text)
+        self.assertFalse((self.folder / "GECMIS.md").exists())
+        out = self.cli("compact", "--keep-done", "10", "--history-file", "GECMIS.md")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        current = self.file.read_text(encoding="utf-8")
+        body = section_body(current, r"(?mi)^#+\s+done\b")
+        kept = [line for line in body.splitlines() if line.strip().startswith("- done item")]
+        self.assertEqual(len(kept), 10)
+        self.assertEqual(kept, [f"- done item {i:02d}" for i in range(1, 11)])
+        history = (self.folder / "GECMIS.md").read_text(encoding="utf-8")
+        self.assertIn(f"{datetime.now():%Y-%m-%d}", history)
+        for i in range(11, 26):
+            self.assertIn(f"- done item {i:02d}", history)
+        self.assertIn("- done item 01", (self.folder / "HANDOFF.prev.md").read_text(encoding="utf-8"))
+        self.assertNotIn("\n\n\n", current)
+        strict = self.cli("check", "--strict")
+        self.assertEqual((strict.returncode, strict.stdout.strip()), (0, "ok"))
+        self.assertEqual(self.cli("compact", "--keep-done", "10", "--history-file", "GECMIS.md").returncode, 0)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), current)
+
+
+def section_body(text, pattern):
+    import re
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if re.match(r"(?m)^#+\s+\S", line)]
+    for index, start in enumerate(starts):
+        if re.search(pattern, lines[start], re.I):
+            end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+            return "\n".join(lines[start + 1:end])
+    return ""

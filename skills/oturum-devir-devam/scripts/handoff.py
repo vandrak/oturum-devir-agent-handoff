@@ -60,6 +60,7 @@ SECTIONS = {
     "Open tasks": r"(?mi)^#+\s+(open tasks|açık işler|acik isler)\b",
     "Decisions": r"(?mi)^#+\s+(decisions|kararlar)\b",
 }
+DONE_SECTION = re.compile(r"(?mi)^#+\s+(done|tamamlanan|tamamlananlar|bitti)\b[^\n]*")
 MAX_LINES = 120
 DATE_FIELD = re.compile(r"(?mi)^[\s>*_-]*(?:updated|guncellendi|güncellendi|son güncelleme)[*_]*:\s*(\d{4}-\d{2}-\d{2})")
 BRANCH_FIELD = re.compile(r"(?mi)^[\s>*_-]*(?:branch|dal)[*_]*:\s*`?([^\s`·|]+)")
@@ -318,6 +319,77 @@ def safe_line(line):
     return "(redacted: looks like a secret)" if find_secrets(line) else line
 
 
+HEADING = re.compile(r"^#+\s+\S|^(?:Verification|Doğrulama|Dogrulama)\s*:")
+
+
+def boundaries(lines):
+    return [i for i, line in enumerate(lines) if HEADING.match(line)]
+
+
+def split_sections(text):
+    """Split a note into (header, [(heading, body), ...]) preserving order."""
+    lines = text.splitlines()
+    starts = boundaries(lines)
+    header = "\n".join(lines[:starts[0]]) if starts else "\n".join(lines)
+    sections = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+        sections.append((lines[start], "\n".join(lines[start + 1:end])))
+    return header, sections
+
+
+def section_body(text, pattern):
+    """Return the body of the first section whose heading matches pattern."""
+    _, sections = split_sections(text)
+    for heading, body in sections:
+        if re.search(pattern, heading, re.I):
+            return body
+    return ""
+
+
+def section_items(body):
+    """Return non-empty bullet/list lines of a section body, stripped."""
+    return [line.strip() for line in body.splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def section_pattern(name):
+    return SECTIONS[name] if name in SECTIONS else DONE_SECTION.pattern
+
+
+def replace_section(text, name, body):
+    """Replace the body of a section (matched by heading pattern) with `body`."""
+    pattern = section_pattern(name)
+    lines = text.splitlines()
+    starts = boundaries(lines)
+    for index, start in enumerate(starts):
+        if not re.search(pattern, lines[start], re.I):
+            continue
+        end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+        new_lines = [lines[start]] + ([""] if body.strip() else []) + body.strip().splitlines()
+        if end < len(lines):
+            new_lines.append("")
+        return "\n".join(lines[:start] + new_lines + lines[end:]) + "\n"
+    return text
+
+
+def tidy_blank_lines(text):
+    """Collapse runs of 3+ blank lines to one blank line."""
+    return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
+
+
+def carry_over_items(body, open_tasks=False):
+    """Return sanitized bullets; in Open tasks, drop checked [x] items."""
+    kept = []
+    for item in section_items(body):
+        if not re.match(r"^[-*]\s+\S", item):
+            continue
+        if open_tasks and re.match(r"^[-*]\s*\[[xX]\]", item):
+            continue
+        kept.append(safe_line(item))
+    return kept
+
+
 def cmd_draft(folder, args):
     """Print a note skeleton filled from git: recent commits as Done, uncommitted files as open tasks."""
     repo = Path(args.repo).expanduser()
@@ -336,11 +408,56 @@ def cmd_draft(folder, args):
     now = base[0] + (f"\n- Working tree: {safe_line(stat[0])}" if stat else "")
     text = render_note(repo.resolve().name, "draft from git", branch, args.template, done=done,
                        now_body=now, tasks=tasks or base[1])
+    if args.carry_over:
+        explicit = getattr(args, "file", None)
+        existing = Path(explicit).expanduser() if explicit else folder / "HANDOFF.md"
+        old = read_text(existing)
+        decisions = carry_over_items(section_body(old, SECTIONS["Decisions"]))
+        tasks = carry_over_items(section_body(old, SECTIONS["Open tasks"]), open_tasks=True)
+        carried_tasks = [item for item in tasks
+                         if re.match(r"^[-*]\s+\[\s\]", item) or item.startswith("(redacted:")]
+        if decisions:
+            text = replace_section(text, "Decisions", "\n".join(decisions))
+        if carried_tasks:
+            generated_tasks = section_body(text, SECTIONS["Open tasks"])
+            extra = [item for item in section_items(generated_tasks)
+                     if "uncommitted:" not in item]
+            text = replace_section(text, "Open tasks", "\n".join(carried_tasks + extra))
     if args.out:
         atomic_write(Path(args.out).expanduser(), text)
         print(f"draft: {args.out} (fill in Now, Open tasks, Decisions and Verification, then `save`)")
     else:
         print(text, end="")
+    return 0
+
+
+def cmd_compact(folder, args):
+    """Keep the first N Done items, archive the rest to the history file with a dated block."""
+    target = handoff_file(folder, args)
+    keep = max(args.keep_done, 0)
+    with locked(target):
+        text = read_text(target)
+        items = section_items(section_body(text, DONE_SECTION.pattern))
+        done = [item for item in items if re.match(r"^[-*]\s+\S", item)]
+        archived = done[keep:]
+        if not archived:
+            if not args.dry_run:
+                print("compact: nothing to archive")
+            return 0
+        kept = "\n".join(done[:keep]) if done[:keep] else "-"
+        updated = replace_section(text, "Done", kept)
+        updated = tidy_blank_lines(updated)
+        history = folder / (getattr(args, "compact_history_file", None) or args.history_file)
+        block = (f"\n## {datetime.now():%Y-%m-%d %H:%M} — archived Done items\n"
+                 + "\n".join(archived) + "\n")
+        if args.dry_run:
+            print(f"dry-run: keep {len(done) - len(archived)}, archive {len(archived)} to {history.name}")
+            return 0
+        make_backup(target)
+        with locked(history):
+            append(history, block)
+        atomic_write(target, updated)
+    print(f"compact: kept {len(done) - len(archived)}, archived {len(archived)} to {history.name}")
     return 0
 
 
@@ -581,7 +698,14 @@ def main(argv=None):
     draft.add_argument("--commits", type=int, default=8, help="how many recent commits (default 8)")
     draft.add_argument("--since", default=None, help="git ref; commits after it instead of --commits")
     draft.add_argument("--template", choices=sorted(KINDS), default="default")
+    draft.add_argument("--carry-over", action="store_true",
+                       help="carry Decisions and unchecked Open tasks from the existing HANDOFF.md")
     draft.add_argument("--out", default=None, help="write to this file instead of stdout")
+    compact = sub.add_parser("compact", help="archive old Done items to the history file with backup")
+    compact.add_argument("--keep-done", type=int, default=10, help="how many Done items to keep (default 10)")
+    compact.add_argument("--dry-run", action="store_true", help="report what would be archived without writing")
+    compact.add_argument("--history-file", dest="compact_history_file", default=None,
+                         help="history file inside the note folder (default: global --history-file)")
     diff = sub.add_parser("diff", help="unified diff of the note against its last backup (exit 1 if different)")
     diff.add_argument("--against", default=None, help="compare with this file instead of HANDOFF.prev.md")
     save = sub.add_parser("save", help="replace the note from a draft file: scan, check, backup, atomic swap")
